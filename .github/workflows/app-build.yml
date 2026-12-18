@@ -1,0 +1,175 @@
+# App build, run by hand on this public repository's free minutes. It builds a private app's Windows installer and
+# publishes it as a release of that private repository. The source location comes only from a secret, the source is
+# read and published with ORG_TOKEN, and nothing built is uploaded here: the installer files go straight to the
+# private repository's release. Command output stays in files; the log shows only step results and counts, and the
+# files are uploaded encrypted with BUILD_KEY when it is set.
+# Green tests: a normal release. Red tests: the same files go on a test prerelease that installed copies never take,
+# and the run ends red.
+name: App build
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new real release at the next free version (untick for a test prerelease only)
+        type: boolean
+        required: false
+        default: true
+      skip_tests:
+        description: Skip the typecheck and tests
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+      GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+    steps:
+      - name: Check the secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "$GH_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO (or DAY_TEET_HUI_SOURCE) must be owner/name."; exit 1; }
+          echo "::add-mask::${SRC_REPO#*/}"
+          echo "LOGS=$RUNNER_TEMP/app-build-logs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/app-build-logs"
+
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Typecheck and tests
+        id: tests
+        if: ${{ !inputs.skip_tests }}
+        continue-on-error: true
+        shell: pwsh
+        working-directory: app
+        env:
+          HUI_IDIOT_CONCURRENCY: '1'
+        run: |
+          $log = Join-Path $env:LOGS 'tests.txt'
+          & cmd /d /c "node scripts/npm-ready.cjs ensure && npm run typecheck && npm test" *> $log
+          $code = $LASTEXITCODE
+          if (Test-Path dist/main/builderCli.js) { & node dist/main/builderCli.js summary $log | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY }
+          if ($code -ne 0) { throw "Typecheck or tests are red (exit code $code)." }
+
+      - name: Pin the release source and pick the version
+        id: source
+        if: ${{ inputs.publish && (inputs.skip_tests || steps.tests.outcome == 'success') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$LOGS/source.txt" 2>&1
+          target=$(gh repo view --json nameWithOwner,isPrivate,defaultBranchRef --jq '[.nameWithOwner, .isPrivate, .defaultBranchRef.name] | @tsv')
+          if [ "$target" != "$SRC_REPO"$'\ttrue\tmain' ]; then echo "The source must be a private repository on main." >&3; exit 1; fi
+          base=$(git rev-parse HEAD)
+          current=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$base" != "$current" ]; then echo "Main moved during the run. Start a new run." >&3; exit 1; fi
+          taken="$RUNNER_TEMP/taken-tags.txt"
+          version_file="$RUNNER_TEMP/picked-version.txt"
+          git ls-remote --tags origin | sed 's#.*refs/tags/##' > "$taken"
+          gh api "repos/$SRC_REPO/releases?per_page=100" --paginate --jq '.[].tag_name' >> "$taken"
+          node scripts/free-release-version.mjs --taken "$taken" --write --github-output "$version_file"
+          if grep -qx 'bumped=true' "$version_file"; then
+            version=$(sed -n 's/^version=//p' "$version_file")
+            previous=$(sed -n 's/^from=//p' "$version_file")
+            node scripts/pick-code-name.mjs "$version"
+            git config user.name "Chicken ai"
+            git config user.email "noreply@anthropic.com"
+            git add app/package.json app/package-lock.json "release-notes/v$version.md" app/resources/data/code-names.json app/resources/data/code-name-photo-pins.json
+            git commit -q -m "Move the release version from $previous to $version" \
+              -m "The old number already had a seat. Both package files move together, and the installer and documentation build from this pre-dew." \
+              -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+            git push origin HEAD:refs/heads/main
+          fi
+          if [ -n "$(git status --porcelain --untracked-files=all)" ]; then echo "The version move left files outside the commit." >&3; exit 1; fi
+          source=$(git rev-parse HEAD)
+          current=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$source" != "$current" ]; then echo "The release source is no longer current. Nothing was published." >&3; exit 1; fi
+          echo "sha=$source" >> "$GITHUB_OUTPUT"
+          echo "Pinned the release source." >&3
+
+      - name: Build and publish the release
+        if: ${{ inputs.publish && (inputs.skip_tests || steps.tests.outcome == 'success') }}
+        shell: pwsh
+        env:
+          HUI_SOURCE: ${{ steps.source.outputs.sha }}
+          HUI_SKIP_TESTS: 'true'
+        run: |
+          $source = & git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $source -cne $env:HUI_SOURCE) { throw 'The pinned release source changed.' }
+          & cmd /d /c "build-installer.bat --with-docs --skip-tests" *> (Join-Path $env:LOGS 'release.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'The release build stopped. The encrypted log says why.' }
+          'Published the release.' | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+
+      - name: Build a test prerelease because the tests are red, or publish is off
+        id: test
+        if: ${{ !inputs.publish || (!inputs.skip_tests && steps.tests.outcome == 'failure') }}
+        shell: pwsh
+        env:
+          HUI_SKIP_TESTS: 'true'
+        run: |
+          $log = Join-Path $env:LOGS 'test-build.txt'
+          $out = Join-Path $env:RUNNER_TEMP 'hui-out'
+          $r = & ./scripts/build-release.ps1 -OutDir $out -SkipTests 2>>$log 3>>$log 4>>$log 5>>$log 6>>$log
+          $r = $r | Where-Object { $_.PSObject.Properties.Name -contains 'SquirrelDir' } | Select-Object -Last 1
+          if (-not $r -or -not (Test-Path $r.SquirrelDir)) { throw 'The build made no installer folder.' }
+          $audit = & node ./scripts/audit-private-release.cjs $r.SquirrelDir $r.Version 2>>$log
+          if ($LASTEXITCODE -ne 0) { throw 'The privacy audit stopped the upload.' }
+          $paths = @(($audit | ConvertFrom-Json).assets | ForEach-Object { (Get-Item -LiteralPath (Join-Path $r.SquirrelDir $_.name)).FullName })
+          if ($paths.Count -lt 3 -or $paths.Count -gt 4) { throw 'Unexpected installer file list.' }
+          $source = (& git rev-parse --verify HEAD).Trim()
+          $tag = "build-v$($r.Version)-run$($env:GITHUB_RUN_NUMBER)"
+          $notes = "Test build, not a release. Installed copies never update to it. Source commit: $source."
+          & gh release create $tag @paths -R $env:SRC_REPO --target $source --title "Test build $($r.Version) (run $($env:GITHUB_RUN_NUMBER))" --notes $notes --prerelease *>> $log
+          if ($LASTEXITCODE -ne 0) { throw 'The test prerelease could not be made.' }
+          "Test prerelease $tag published with $($paths.Count) files." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+
+      - name: Encrypt the logs
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+        run: |
+          if (-not $env:BUILD_KEY -or -not (Test-Path app/dist/main/builderCli.js)) { 'No BUILD_KEY yet (or no helper): the logs stay on the runner and are deleted with it.'; exit 0 }
+          $zip = Join-Path $env:RUNNER_TEMP 'logs.zip'
+          Compress-Archive -Path (Join-Path $env:LOGS '*') -DestinationPath $zip -Force
+          & node app/dist/main/builderCli.js encrypt $zip (Join-Path $env:RUNNER_TEMP 'logs.huisrc')
+          Remove-Item -Recurse -Force $env:LOGS, $zip
+
+      - name: Upload the encrypted logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-encrypted
+          path: ${{ runner.temp }}/logs.huisrc
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Red while the tests are red
+        if: ${{ !inputs.skip_tests && steps.tests.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "The tests are red, so this run stays red." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
