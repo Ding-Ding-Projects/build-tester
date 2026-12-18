@@ -95,11 +95,11 @@ jobs:
             version=$(sed -n 's/^version=//p' "$version_file")
             previous=$(sed -n 's/^from=//p' "$version_file")
             node scripts/pick-code-name.mjs "$version"
-            git config user.name "Chicken ai"
+            git config user.name "Claude"
             git config user.email "noreply@anthropic.com"
             git add app/package.json app/package-lock.json "release-notes/v$version.md" app/resources/data/code-names.json app/resources/data/code-name-photo-pins.json
             git commit -q -m "Move the release version from $previous to $version" \
-              -m "The old number already had a seat. Both package files move together, and the installer and documentation build from this pre-dew." \
+              -m "The old number already had a seat. Both package files move together, and the installer and documentation build from this commit." \
               -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
             git push origin HEAD:refs/heads/main
           fi

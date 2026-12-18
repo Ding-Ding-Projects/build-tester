@@ -1,13 +1,13 @@
-# Gay Hay build, run by hand on this public repository's free minutes: builds one runner from its public source the
+# Runner build, run by hand on this public repository's free minutes: builds one runner from its public source the
 # way the private app's own Build does (its helper comes from the private source, read with ORG_TOKEN), encrypts the
 # zip with BUILD_KEY and publishes it as a hidden DRAFT release of the private repository. Only the app on a PC that
 # holds the same key can decrypt and install it. Nothing built is uploaded here.
-name: Gay Hay build
+name: Runner build
 
 on:
   workflow_dispatch:
     inputs:
-      gayhay:
+      runner:
         description: Which runner to build
         type: choice
         options: [vodka, vodka-rdna]
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gayhay-build-${{ inputs.gayhay }}
+  group: runner-build-${{ inputs.runner }}
   cancel-in-progress: false
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 150
     env:
-      VARIANT: ${{ inputs.gayhay }}
+      VARIANT: ${{ inputs.runner }}
       SOURCE: ${{ inputs.source }}
       CPU_TARGET: ${{ inputs.cpu_target }}
       SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
@@ -71,8 +71,8 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
-          "SRC=$(Join-Path $env:RUNNER_TEMP 'gayhay-src')" >> $env:GITHUB_ENV
-          "OUT=$(Join-Path $env:RUNNER_TEMP 'gayhay-out')" >> $env:GITHUB_ENV
+          "SRC=$(Join-Path $env:RUNNER_TEMP 'runner-src')" >> $env:GITHUB_ENV
+          "OUT=$(Join-Path $env:RUNNER_TEMP 'runner-out')" >> $env:GITHUB_ENV
           & npm ci --no-audit --no-fund --silent *> $null
           if ($LASTEXITCODE -ne 0) { throw 'npm ci stopped.' }
           & node node_modules/typescript/bin/tsc -p tsconfig.main.json
@@ -98,8 +98,8 @@ jobs:
             $head = $Matches[1]
             Copy-Item -Recurse -LiteralPath 'vodka' -Destination $env:SRC
             & git -C $env:SRC init -q
-            & git -C $env:SRC -c user.name='Chicken ai' -c user.email='noreply@anthropic.com' add -A
-            & git -C $env:SRC -c user.name='Chicken ai' -c user.email='noreply@anthropic.com' commit -q -m "copy $head"
+            & git -C $env:SRC -c user.name='Claude' -c user.email='noreply@anthropic.com' add -A
+            & git -C $env:SRC -c user.name='Claude' -c user.email='noreply@anthropic.com' commit -q -m "copy $head"
             if ($LASTEXITCODE -ne 0) { throw 'The copy could not be made a git tree.' }
             $ref = 'copy'; $copy = $true
           } else {
@@ -138,8 +138,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: gayhay-cargo-${{ inputs.gayhay }}-${{ steps.source.outputs.head }}
-          restore-keys: gayhay-cargo-${{ inputs.gayhay }}-
+          key: runner-cargo-${{ inputs.runner }}-${{ steps.source.outputs.head }}
+          restore-keys: runner-cargo-${{ inputs.runner }}-
 
       - name: Rust toolchain
         id: rust

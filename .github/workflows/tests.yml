@@ -1,4 +1,4 @@
-# Typecheck and tests for a private source, run on this public Oak Kay's free hosted runners.
+# Typecheck and tests for a private source, run on this public repository's free hosted runners.
 # Manual only. The source's location comes from the PRIVATE_REPO secret (or DAY_TEET_HUI_SOURCE, the same source) and it is read with ORG_TOKEN; neither is
 # written to files or logs. The full report is encrypted with BUILD_KEY before upload; the log shows only counts.
 name: Tests
