@@ -1,4 +1,10 @@
 # build-tester
 
-Runs by hand only. The **Day Teet Hui deploy** workflow builds a private site and uploads it to Cloudflare Pages.
-Everything it needs comes from secrets, so nothing private is stored in this repository or printed in its logs.
+Runs by hand only (Actions tab, Run workflow, or the API's `workflow_dispatch`). Everything private comes from
+secrets, so nothing private is stored in this repository or printed in its logs.
+
+- **Day Teet Hui deploy** builds a private site and uploads it to Cloudflare Pages.
+- **Tests** runs the typecheck and tests of a private source. The log shows only the counts; the full report is
+  uploaded encrypted with `BUILD_KEY`.
+
+Secrets: `ORG_TOKEN`, `DAY_TEET_HUI_SOURCE` (or `PRIVATE_REPO`), `DAY_TEET_HUI`, `BUILD_KEY`.

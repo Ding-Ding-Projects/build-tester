@@ -1,0 +1,96 @@
+# Typecheck and tests for a private source, run on this public Oak Kay's free hosted runners.
+# Manual only. The source's location comes from the PRIVATE_REPO secret (or DAY_TEET_HUI_SOURCE, the same source) and it is read with ORG_TOKEN; neither is
+# written to files or logs. The full report is encrypted with BUILD_KEY before upload; the log shows only counts.
+name: Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit of the source to test
+        type: string
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check the secrets are set
+        shell: bash
+        env:
+          PRIVATE_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || missing+=(PRIVATE_REPO)
+          [ -n "$ORG_TOKEN" ] || missing+=(ORG_TOKEN)
+          [ "${#BUILD_KEY}" -ge 32 ] || missing+=(BUILD_KEY)
+          if [ "${#missing[@]}" -gt 0 ]; then echo "Missing or too short secrets: ${missing[*]}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
+          echo "::add-mask::${PRIVATE_REPO#*/}"
+          [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$REF" != *..* ]] || { echo "The ref input is not a safe name." >&2; exit 1; }
+
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          path: src
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Typecheck and tests (output kept out of the log)
+        id: run
+        shell: bash
+        working-directory: src/app
+        run: |
+          set -uo pipefail
+          report="$RUNNER_TEMP/report.txt"
+          code=0
+          { npm ci --no-audit --no-fund && npm run typecheck && npm test; } > "$report" 2>&1 || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+
+      - name: Counts and encrypted report
+        shell: bash
+        working-directory: src/app
+        env:
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+          REPORT: ${{ steps.run.outputs.report }}
+          CODE: ${{ steps.run.outputs.code }}
+        run: |
+          set -euo pipefail
+          summary=$(node dist/main/builderCli.js summary "$REPORT" || echo "No test counts: it stopped before the tests (npm ci or typecheck).")
+          echo "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+          node dist/main/builderCli.js encrypt "$REPORT" "$RUNNER_TEMP/report.huisrc"
+          rm -f "$REPORT"
+          echo "Exit code: $CODE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the encrypted report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-encrypted
+          path: ${{ runner.temp }}/report.huisrc
+          retention-days: 14
+
+      - name: Result
+        shell: bash
+        env:
+          CODE: ${{ steps.run.outputs.code }}
+        run: '[ "$CODE" = "0" ]'
