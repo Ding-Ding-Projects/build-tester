@@ -1,0 +1,116 @@
+# Day Teet Hui deploy, run by hand on this public repository's free minutes.
+# Nothing private lives here: the source repository, its Pages target and every token come only from secrets, are
+# masked in the log, and the run uploads straight to Cloudflare Pages. No artifact, cache or summary leaves the run.
+# Nothing is encrypted, so nothing needs decrypting: the private source is read at run time with ORG_TOKEN.
+name: Day Teet Hui deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: preflight checks only, or deploy
+        type: choice
+        options: [deploy, preflight]
+        default: deploy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: day-teet-hui-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check the secrets
+        env:
+          SOURCE: ${{ secrets.DAY_TEET_HUI_SOURCE }}
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+          CF: ${{ secrets.DAY_TEET_HUI }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "$CF" ] || { echo "Secret DAY_TEET_HUI is not set."; exit 1; }
+          [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [[ "$SOURCE" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret DAY_TEET_HUI_SOURCE must be owner/name."; exit 1; }
+          echo "::add-mask::${SOURCE#*/}"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.DAY_TEET_HUI_SOURCE }}
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+          persist-credentials: false
+
+      - name: Read the target and verify Access
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.DAY_TEET_HUI }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=src/site/deploy/target.json
+          PROJECT=$(jq -er '.project | select(test("^[a-z0-9-]{1,58}$"))' "$target")
+          SITE_HOST=$(jq -er '.host | select(test("^[a-z0-9.-]+$"))' "$target")
+          echo "::add-mask::$PROJECT"; echo "::add-mask::$SITE_HOST"
+          api() {
+            printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" |
+              curl -q --config - --fail --silent --show-error --max-time 20 "https://api.cloudflare.com/client/v4/$1"
+          }
+          accounts=$(api 'accounts?per_page=50') || { echo "The token could not list accounts."; exit 1; }
+          matches=()
+          for account in $(jq -er '.result[].id | select(test("^[a-f0-9]{32}$"))' <<<"$accounts"); do
+            project=$(api "accounts/$account/pages/projects/$PROJECT" 2>/dev/null) || continue
+            if jq -e --arg host "$SITE_HOST" '.success and .result.subdomain == $host and .result.production_branch == "main"' <<<"$project" >/dev/null; then matches+=("$account"); fi
+          done
+          [ "${#matches[@]}" -eq 1 ] || { echo "Could not find exactly one Pages project with the token."; exit 1; }
+          account=${matches[0]}; echo "::add-mask::$account"
+          access=$(api "accounts/$account/access/apps?per_page=100") || { echo "The token could not read Access applications."; exit 1; }
+          for domain in "$SITE_HOST" "*.$SITE_HOST"; do
+            app=$(jq -er --arg domain "$domain" '[.result[] | select(.domain == $domain and .type == "self_hosted") | .id] | if length == 1 then .[0] else empty end' <<<"$access") || { echo "Expected one Access application."; exit 1; }
+            policies=$(api "accounts/$account/access/apps/$app/policies")
+            jq -e '.success and (.result | any(.decision == "allow" and (.include | length > 0))) and (.result | all(.decision != "bypass"))' <<<"$policies" >/dev/null || { echo "Access policy check failed."; exit 1; }
+          done
+          for path in / /app.js; do
+            result=$(curl -q --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code} %{redirect_url}' "https://$SITE_HOST$path")
+            [[ "$result" =~ ^30[2378]\ https://[^/]+\.cloudflareaccess\.com/ ]] || { echo "Signed-out visitors are not sent to Access."; exit 1; }
+          done
+          echo "Access verified."
+          { echo "PROJECT=$PROJECT"; echo "CLOUDFLARE_ACCOUNT_ID=$account"; } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        if: inputs.mode == 'deploy'
+        with:
+          node-version: '22'
+
+      - name: Build
+        if: inputs.mode == 'deploy'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd src
+          (cd app && npm ci --no-audit --no-fund --silent) > /dev/null 2>&1 || { echo "Installing the build tools failed."; exit 1; }
+          node site/build.mjs > /dev/null 2>&1 || { echo "The site build failed. Run node site/build.mjs on a PC to see why."; exit 1; }
+          test -f site/_out/index.html
+          echo "Built $(find site/_out -type f | wc -l) files."
+
+      - name: Deploy
+        if: inputs.mode == 'deploy'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.DAY_TEET_HUI }}
+          WRANGLER_SEND_METRICS: 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd src
+          npx --yes wrangler@4 pages deploy site/_out --project-name "$PROJECT" --branch main --commit-hash "$(git rev-parse HEAD)" --commit-dirty=false > /tmp/deploy.log 2>&1 || { echo "The upload failed."; exit 1; }
+          echo "Deployed."
+
+      - name: Clean up
+        if: always()
+        run: rm -rf src /tmp/deploy.log
