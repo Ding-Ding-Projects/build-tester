@@ -1,0 +1,255 @@
+# Gay Hay build, run by hand on this public repository's free minutes: builds one runner from its public source the
+# way the private app's own Build does (its helper comes from the private source, read with ORG_TOKEN), encrypts the
+# zip with BUILD_KEY and publishes it as a hidden DRAFT release of the private repository. Only the app on a PC that
+# holds the same key can decrypt and install it. Nothing built is uploaded here.
+name: Gay Hay build
+
+on:
+  workflow_dispatch:
+    inputs:
+      gayhay:
+        description: Which runner to build
+        type: choice
+        options: [vodka, vodka-rdna]
+        default: vodka
+      source:
+        description: "default, copy, stable (newest release), experimental (newest source) or a release tag"
+        type: string
+        required: false
+        default: default
+      cpu_target:
+        description: x86-64-v3 or baseline (any x86-64 processor)
+        type: choice
+        options: [x86-64-v3, baseline]
+        default: x86-64-v3
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gayhay-build-${{ inputs.gayhay }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      VARIANT: ${{ inputs.gayhay }}
+      SOURCE: ${{ inputs.source }}
+      CPU_TARGET: ${{ inputs.cpu_target }}
+      SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+    steps:
+      - name: Check the secrets
+        shell: bash
+        env:
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO (or DAY_TEET_HUI_SOURCE) must be owner/name."; exit 1; }
+          [ "${#BUILD_KEY}" -ge 32 ] || { echo "Secret BUILD_KEY is not set. Set it up from the app (Set up encrypted builder)."; exit 1; }
+          echo "::add-mask::${SRC_REPO#*/}"
+
+      - name: Check out the private helper
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build helper
+        shell: pwsh
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          "SRC=$(Join-Path $env:RUNNER_TEMP 'gayhay-src')" >> $env:GITHUB_ENV
+          "OUT=$(Join-Path $env:RUNNER_TEMP 'gayhay-out')" >> $env:GITHUB_ENV
+          & npm ci --no-audit --no-fund --silent *> $null
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci stopped.' }
+          & node node_modules/typescript/bin/tsc -p tsconfig.main.json
+          if ($LASTEXITCODE -ne 0) { throw 'The helper did not compile.' }
+
+      - name: Runner source
+        id: source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:VARIANT -cnotin @('vodka', 'vodka-rdna')) { throw 'Unknown runner.' }
+          $source = $env:SOURCE.Trim()
+          if ($source -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$' -or $source.Contains('..')) { throw 'The source input is not a safe name.' }
+          if ($source -ceq 'default') { $source = if ($env:VARIANT -ceq 'vodka') { 'copy' } else { 'stable' } }
+          $url = & node -e "const r=require('./app/dist/shared/builtinRunners.js').BUILTIN_RUNNERS.find(x=>x.id===process.argv[1]);process.stdout.write(r?r.gitUrl:'')" $env:VARIANT
+          if ($url -cnotmatch '^https://github\.com/[\w.-]+/[\w.-]+$') { throw "No GitHub address for $env:VARIANT." }
+          $copy = $false
+          if ($source -ceq 'copy') {
+            if ($env:VARIANT -cne 'vodka') { throw "The copy is for vodka only. Use stable, experimental or a tag." }
+            $note = Get-Content -Raw -LiteralPath 'VODKA_COPY.md'
+            if ($note -cnotmatch '- Upstream commit: `([0-9a-f]{40})`') { throw 'The copy names no upstream commit.' }
+            $head = $Matches[1]
+            Copy-Item -Recurse -LiteralPath 'vodka' -Destination $env:SRC
+            & git -C $env:SRC init -q
+            & git -C $env:SRC -c user.name='Chicken ai' -c user.email='noreply@anthropic.com' add -A
+            & git -C $env:SRC -c user.name='Chicken ai' -c user.email='noreply@anthropic.com' commit -q -m "copy $head"
+            if ($LASTEXITCODE -ne 0) { throw 'The copy could not be made a git tree.' }
+            $ref = 'copy'; $copy = $true
+          } else {
+            $ref = $source
+            if ($source -ceq 'stable') {
+              $repo = $url -replace '^https://github\.com/', ''
+              $ref = (& gh api "repos/$repo/releases/latest" --jq '.tag_name').Trim()
+              if ($LASTEXITCODE -ne 0 -or -not $ref) { throw "$env:VARIANT has no published release. Use experimental." }
+            }
+            $branch = @()
+            if ($ref -cne 'experimental') {
+              & git check-ref-format --allow-onelevel $ref
+              if ($LASTEXITCODE -ne 0) { throw "The tag $ref is not a safe ref." }
+              $branch = @('--branch', $ref)
+            }
+            & git clone -q --depth 1 @branch -- $url $env:SRC
+            if ($LASTEXITCODE -ne 0) { throw "git clone of $url ($ref) failed." }
+            $head = (& git -C $env:SRC rev-parse HEAD).Trim()
+          }
+          $toolchain = 'stable'
+          $file = Join-Path $env:SRC 'rust-toolchain.toml'
+          if ((Test-Path $file) -and ((Get-Content -Raw $file) -match '(?m)^\s*channel\s*=\s*"([^"]+)"')) { $toolchain = $Matches[1] }
+          $helper = (& git rev-parse HEAD).Trim()
+          "url=$url" >> $env:GITHUB_OUTPUT
+          "ref=$ref" >> $env:GITHUB_OUTPUT
+          "head=$head" >> $env:GITHUB_OUTPUT
+          "copy=$($copy.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "toolchain=$toolchain" >> $env:GITHUB_OUTPUT
+          "helper=$helper" >> $env:GITHUB_OUTPUT
+          "Runner source: $url at $ref ($head), toolchain $toolchain." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Cargo download cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: gayhay-cargo-${{ inputs.gayhay }}-${{ steps.source.outputs.head }}
+          restore-keys: gayhay-cargo-${{ inputs.gayhay }}-
+
+      - name: Rust toolchain
+        id: rust
+        shell: pwsh
+        env:
+          TOOLCHAIN: ${{ steps.source.outputs.toolchain }}
+        run: |
+          & rustup toolchain install $env:TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup could not install $env:TOOLCHAIN." }
+          Push-Location $env:SRC
+          if (-not (Test-Path 'rust-toolchain.toml')) { & rustup override set $env:TOOLCHAIN }
+          $v = (& rustc -V).Trim()
+          Pop-Location
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: The app's changes to the source
+        shell: pwsh
+        run: |
+          & node app/dist/main/vodkaDerMachine.js prepare --variant $env:VARIANT --dir $env:SRC *> (Join-Path $env:RUNNER_TEMP 'prepare.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'The changes did not go in.' }
+
+      - name: A dxc that takes HLSL 2021
+        shell: pwsh
+        run: |
+          $bin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $probe = Join-Path $env:RUNNER_TEMP 'probe.hlsl'
+          Set-Content -LiteralPath $probe -Value '[numthreads(1,1,1)] void main() { }'
+          $found = $null
+          $versions = Get-ChildItem -LiteralPath $bin -Directory | Where-Object Name -match '^\d+(\.\d+)*$' | Sort-Object { [version]$_.Name } -Descending
+          foreach ($v in $versions) {
+            $dxc = Join-Path $v.FullName 'x64\dxc.exe'
+            if (-not (Test-Path $dxc)) { continue }
+            & $dxc -nologo -T cs_6_0 -E main -HV 2021 $probe -Fo (Join-Path $env:RUNNER_TEMP 'probe.dxil') *> $null
+            if ($LASTEXITCODE -eq 0) { $found = $dxc; break }
+          }
+          if (-not $found) { throw 'No dxc on this runner takes HLSL 2021.' }
+          "DXC=$found" >> $env:GITHUB_ENV
+
+      - name: cargo build --release --locked -p larp
+        shell: pwsh
+        run: |
+          Push-Location $env:SRC
+          $env:CL = "$env:CL /source-charset:utf-8".Trim()
+          if ($env:CPU_TARGET -ceq 'x86-64-v3') { $env:RUSTFLAGS = '-C target-cpu=x86-64-v3' } else { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
+          & cargo build --release --locked -p larp
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { throw "cargo stopped with code $code." }
+
+      - name: Shader pack, stamp, zip and manifest
+        id: package
+        shell: pwsh
+        env:
+          VODKA_URL: ${{ steps.source.outputs.url }}
+          VODKA_REF: ${{ steps.source.outputs.ref }}
+          VODKA_HEAD: ${{ steps.source.outputs.head }}
+          VODKA_COPY: ${{ steps.source.outputs.copy }}
+          RUST_VERSION: ${{ steps.rust.outputs.version }}
+          HELPER: ${{ steps.source.outputs.helper }}
+        run: |
+          $run = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
+          & node app/dist/main/vodkaDerMachine.js finish --variant $env:VARIANT --dir $env:SRC --out $env:OUT --hui-source $env:HELPER `
+            --vodka-url $env:VODKA_URL --vodka-ref $env:VODKA_REF --vodka-head $env:VODKA_HEAD --copy $env:VODKA_COPY --cpu-target $env:CPU_TARGET `
+            --toolchain $env:RUST_VERSION --run-id $env:GITHUB_RUN_ID --run-number $env:GITHUB_RUN_NUMBER --run-url $run
+          if ($LASTEXITCODE -ne 0) { throw 'The package was not made.' }
+
+      - name: Encrypt the zip
+        id: seal
+        shell: pwsh
+        env:
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          & node app/dist/main/builderCli.js encrypt $env:ZIP "$($env:ZIP).huisrc"
+          if ($LASTEXITCODE -ne 0) { throw 'The zip could not be encrypted.' }
+          Remove-Item -LiteralPath $env:ZIP
+          "sealed=$($env:ZIP).huisrc" >> $env:GITHUB_OUTPUT
+
+      - name: Publish the hidden draft to the private repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+          TAG: ${{ steps.package.outputs.tag }}
+          SEALED: ${{ steps.seal.outputs.sealed }}
+          MANIFEST: ${{ steps.package.outputs.manifest }}
+          HELPER: ${{ steps.source.outputs.helper }}
+          VODKA_URL: ${{ steps.source.outputs.url }}
+          VODKA_HEAD: ${{ steps.source.outputs.head }}
+          RUST_VERSION: ${{ steps.rust.outputs.version }}
+        run: |
+          set -euo pipefail
+          title="Vodka build $VARIANT ${HELPER:0:12} (run $GITHUB_RUN_NUMBER)"
+          expected="vodka-build-$VARIANT-${HELPER:0:12}-run$GITHUB_RUN_NUMBER"
+          [ "$TAG" = "$expected" ] || { echo "The package tag is not the expected one." >&2; exit 1; }
+          notes=$(printf '%s\n' \
+            "Hidden encrypted runner build from the encrypted builder. Installed copies never update to it; Download built Vodka decrypts and installs it." \
+            "" "- Source commit: $HELPER" "- Runner source: $VODKA_URL at $VODKA_HEAD" "- Processor target: $CPU_TARGET" "- Toolchain: $RUST_VERSION" \
+            "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          gh release create "$TAG" "$SEALED" "$MANIFEST" -R "$SRC_REPO" --draft --target "$HELPER" --title "$title" --notes "$notes" > /dev/null
+          echo "Published the encrypted hidden draft $TAG." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the newest five drafts of this runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --paginate --slurp | node app/dist/main/vodkaDerMachine.js prune --variant "$VARIANT" --keep 5)
+          for id in $ids; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "Not a release id." >&2; exit 1; }
+            gh api -X DELETE "repos/$SRC_REPO/releases/$id" > /dev/null
+            echo "Deleted an older draft of $VARIANT." >> "$GITHUB_STEP_SUMMARY"
+          done
