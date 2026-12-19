@@ -132,7 +132,8 @@ jobs:
         run: |
           $log = Join-Path $env:LOGS 'test-build.txt'
           $out = Join-Path $env:RUNNER_TEMP 'app-out'
-          $r = & ./scripts/build-release.ps1 -OutDir $out -SkipTests 2>>$log 3>>$log 4>>$log 5>>$log 6>>$log
+          try { $r = & ./scripts/build-release.ps1 -OutDir $out -SkipTests 2>>$log 3>>$log 4>>$log 5>>$log 6>>$log }
+          catch { "$($_ | Out-String)" | Add-Content -LiteralPath $log; throw 'The installer build stopped. The private log says why.' }
           $r = $r | Where-Object { $_.PSObject.Properties.Name -contains 'SquirrelDir' } | Select-Object -Last 1
           if (-not $r -or -not (Test-Path $r.SquirrelDir)) { throw 'The build made no installer folder.' }
           $audit = & node ./scripts/audit-private-release.cjs $r.SquirrelDir $r.Version 2>>$log
