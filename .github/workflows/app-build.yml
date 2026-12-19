@@ -152,9 +152,18 @@ jobs:
         env:
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
-          if (-not $env:BUILD_KEY -or -not (Test-Path app/dist/main/builderCli.js)) { 'No BUILD_KEY yet (or no helper): the logs stay on the runner and are deleted with it.'; exit 0 }
           $zip = Join-Path $env:RUNNER_TEMP 'logs.zip'
+          if (-not (Get-ChildItem -LiteralPath $env:LOGS -ErrorAction SilentlyContinue)) { 'No logs.'; exit 0 }
           Compress-Archive -Path (Join-Path $env:LOGS '*') -DestinationPath $zip -Force
+          if (-not $env:BUILD_KEY -or -not (Test-Path app/dist/main/builderCli.js)) {
+            # No key yet: the logs go only to a hidden draft of the private repository, never to this public one.
+            $tag = "build-logs-run$($env:GITHUB_RUN_NUMBER)"
+            & gh release create $tag $zip -R $env:SRC_REPO --draft --title "Build logs (run $($env:GITHUB_RUN_NUMBER))" --notes 'Logs of one app build run.' *> $null
+            if ($LASTEXITCODE -ne 0) { 'The logs could not be stored privately.'; exit 0 }
+            'The logs are on a hidden draft of the private repository.'
+            Remove-Item -Recurse -Force $env:LOGS, $zip
+            exit 0
+          }
           & node app/dist/main/builderCli.js encrypt $zip (Join-Path $env:RUNNER_TEMP 'logs.enc')
           Remove-Item -Recurse -Force $env:LOGS, $zip
 
