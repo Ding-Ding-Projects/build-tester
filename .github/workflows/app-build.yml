@@ -36,6 +36,7 @@ jobs:
     env:
       SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
       GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+      HUI_PUBLISH_TO_PRIVATE: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
     steps:
       - name: Check the secrets
         shell: bash
