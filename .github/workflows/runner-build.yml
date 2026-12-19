@@ -158,7 +158,7 @@ jobs:
       - name: The app's changes to the source
         shell: pwsh
         run: |
-          & node app/dist/main/vodkaDerMachine.js prepare --variant $env:VARIANT --dir $env:SRC *> (Join-Path $env:RUNNER_TEMP 'prepare.txt')
+          & node app/dist/main/runnerBuildCli.js prepare --variant $env:VARIANT --dir $env:SRC *> (Join-Path $env:RUNNER_TEMP 'prepare.txt')
           if ($LASTEXITCODE -ne 0) { throw 'The changes did not go in.' }
 
       - name: A dxc that takes HLSL 2021
@@ -201,7 +201,7 @@ jobs:
           HELPER: ${{ steps.source.outputs.helper }}
         run: |
           $run = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
-          & node app/dist/main/vodkaDerMachine.js finish --variant $env:VARIANT --dir $env:SRC --out $env:OUT --hui-source $env:HELPER `
+          & node app/dist/main/runnerBuildCli.js finish --variant $env:VARIANT --dir $env:SRC --out $env:OUT --source-commit $env:HELPER `
             --vodka-url $env:VODKA_URL --vodka-ref $env:VODKA_REF --vodka-head $env:VODKA_HEAD --copy $env:VODKA_COPY --cpu-target $env:CPU_TARGET `
             --toolchain $env:RUST_VERSION --run-id $env:GITHUB_RUN_ID --run-number $env:GITHUB_RUN_NUMBER --run-url $run
           if ($LASTEXITCODE -ne 0) { throw 'The package was not made.' }
@@ -213,10 +213,10 @@ jobs:
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
           ZIP: ${{ steps.package.outputs.zip }}
         run: |
-          & node app/dist/main/builderCli.js encrypt $env:ZIP "$($env:ZIP).huisrc"
+          & node app/dist/main/builderCli.js encrypt $env:ZIP "$($env:ZIP).enc"
           if ($LASTEXITCODE -ne 0) { throw 'The zip could not be encrypted.' }
           Remove-Item -LiteralPath $env:ZIP
-          "sealed=$($env:ZIP).huisrc" >> $env:GITHUB_OUTPUT
+          "sealed=$($env:ZIP).enc" >> $env:GITHUB_OUTPUT
 
       - name: Publish the hidden draft to the private repository
         shell: bash
@@ -247,7 +247,7 @@ jobs:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
         run: |
           set -euo pipefail
-          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --paginate --slurp | node app/dist/main/vodkaDerMachine.js prune --variant "$VARIANT" --keep 5)
+          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --paginate --slurp | node app/dist/main/runnerBuildCli.js prune --variant "$VARIANT" --keep 5)
           for id in $ids; do
             [[ "$id" =~ ^[0-9]+$ ]] || { echo "Not a release id." >&2; exit 1; }
             gh api -X DELETE "repos/$SRC_REPO/releases/$id" > /dev/null

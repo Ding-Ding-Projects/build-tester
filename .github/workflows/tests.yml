@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           summary=$(node dist/main/builderCli.js summary "$REPORT" || echo "No test counts: it stopped before the tests (npm ci or typecheck).")
           echo "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
-          node dist/main/builderCli.js encrypt "$REPORT" "$RUNNER_TEMP/report.huisrc"
+          node dist/main/builderCli.js encrypt "$REPORT" "$RUNNER_TEMP/report.enc"
           rm -f "$REPORT"
           echo "Exit code: $CODE" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -86,7 +86,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: report-encrypted
-          path: ${{ runner.temp }}/report.huisrc
+          path: ${{ runner.temp }}/report.enc
           retention-days: 14
 
       - name: Result

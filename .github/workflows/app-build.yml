@@ -99,7 +99,7 @@ jobs:
             git config user.email "noreply@anthropic.com"
             git add app/package.json app/package-lock.json "release-notes/v$version.md" app/resources/data/code-names.json app/resources/data/code-name-photo-pins.json
             git commit -q -m "Move the release version from $previous to $version" \
-              -m "The old number already had a seat. Both package files move together, and the installer and documentation build from this commit." \
+              -m "The old number was already taken. Both package files move together, and the installer and documentation build from this commit." \
               -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
             git push origin HEAD:refs/heads/main
           fi
@@ -131,7 +131,7 @@ jobs:
           HUI_SKIP_TESTS: 'true'
         run: |
           $log = Join-Path $env:LOGS 'test-build.txt'
-          $out = Join-Path $env:RUNNER_TEMP 'hui-out'
+          $out = Join-Path $env:RUNNER_TEMP 'app-out'
           $r = & ./scripts/build-release.ps1 -OutDir $out -SkipTests 2>>$log 3>>$log 4>>$log 5>>$log 6>>$log
           $r = $r | Where-Object { $_.PSObject.Properties.Name -contains 'SquirrelDir' } | Select-Object -Last 1
           if (-not $r -or -not (Test-Path $r.SquirrelDir)) { throw 'The build made no installer folder.' }
@@ -155,7 +155,7 @@ jobs:
           if (-not $env:BUILD_KEY -or -not (Test-Path app/dist/main/builderCli.js)) { 'No BUILD_KEY yet (or no helper): the logs stay on the runner and are deleted with it.'; exit 0 }
           $zip = Join-Path $env:RUNNER_TEMP 'logs.zip'
           Compress-Archive -Path (Join-Path $env:LOGS '*') -DestinationPath $zip -Force
-          & node app/dist/main/builderCli.js encrypt $zip (Join-Path $env:RUNNER_TEMP 'logs.huisrc')
+          & node app/dist/main/builderCli.js encrypt $zip (Join-Path $env:RUNNER_TEMP 'logs.enc')
           Remove-Item -Recurse -Force $env:LOGS, $zip
 
       - name: Upload the encrypted logs
@@ -163,7 +163,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: logs-encrypted
-          path: ${{ runner.temp }}/logs.huisrc
+          path: ${{ runner.temp }}/logs.enc
           if-no-files-found: ignore
           retention-days: 14
 
