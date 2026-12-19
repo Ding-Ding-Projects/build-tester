@@ -133,9 +133,11 @@ jobs:
         run: |
           $log = Join-Path $env:LOGS 'test-build.txt'
           $out = Join-Path $env:RUNNER_TEMP 'app-out'
-          try { $r = & ./scripts/build-release.ps1 -OutDir $out -SkipTests 2>>$log 3>>$log 4>>$log 5>>$log 6>>$log }
+          # One stream into the file: several redirections to the same file lock it against each other.
+          try { $all = @(& ./scripts/build-release.ps1 -OutDir $out -SkipTests *>&1) }
           catch { "$($_ | Out-String)" | Add-Content -LiteralPath $log; throw 'The installer build stopped. The private log says why.' }
-          $r = $r | Where-Object { $_.PSObject.Properties.Name -contains 'SquirrelDir' } | Select-Object -Last 1
+          $r = $all | Where-Object { $_ -ne $null -and $_.PSObject.Properties.Name -contains 'SquirrelDir' } | Select-Object -Last 1
+          $all | Where-Object { -not ($_ -ne $null -and $_.PSObject.Properties.Name -contains 'SquirrelDir') } | Out-String -Width 400 | Add-Content -LiteralPath $log
           if (-not $r -or -not (Test-Path $r.SquirrelDir)) { throw 'The build made no installer folder.' }
           $audit = & node ./scripts/audit-private-release.cjs $r.SquirrelDir $r.Version 2>>$log
           if ($LASTEXITCODE -ne 0) { throw 'The privacy audit stopped the upload.' }
