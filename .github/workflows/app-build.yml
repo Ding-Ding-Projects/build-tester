@@ -2,7 +2,7 @@
 # publishes it as a release of that private repository. The source location comes only from a secret, the source is
 # read and published with ORG_TOKEN, and nothing built is uploaded here: the installer files go straight to the
 # private repository's release. Command output stays in files; the log shows only step results and counts, and the
-# files are uploaded encrypted with BUILD_KEY when it is set.
+# files are kept on a hidden draft of the private repository.
 # Green tests: a normal release. Red tests: the same files go on a test prerelease that installed copies never take,
 # and the run ends red.
 name: App build
@@ -148,35 +148,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The test prerelease could not be made.' }
           "Test prerelease $tag published with $($paths.Count) files." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
-      - name: Encrypt the logs
+      - name: Keep the logs on the private repository
         if: ${{ always() }}
         shell: pwsh
-        env:
-          BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
+          # The logs go only to a hidden draft of the private repository (readable there, never on this public one).
+          # The newest five log drafts are kept.
           $zip = Join-Path $env:RUNNER_TEMP 'logs.zip'
           if (-not (Get-ChildItem -LiteralPath $env:LOGS -ErrorAction SilentlyContinue)) { 'No logs.'; exit 0 }
           Compress-Archive -Path (Join-Path $env:LOGS '*') -DestinationPath $zip -Force
-          if (-not $env:BUILD_KEY -or -not (Test-Path app/dist/main/builderCli.js)) {
-            # No key yet: the logs go only to a hidden draft of the private repository, never to this public one.
-            $tag = "build-logs-run$($env:GITHUB_RUN_NUMBER)"
-            & gh release create $tag $zip -R $env:SRC_REPO --draft --title "Build logs (run $($env:GITHUB_RUN_NUMBER))" --notes 'Logs of one app build run.' *> $null
-            if ($LASTEXITCODE -ne 0) { 'The logs could not be stored privately.'; exit 0 }
-            'The logs are on a hidden draft of the private repository.'
-            Remove-Item -Recurse -Force $env:LOGS, $zip
-            exit 0
-          }
-          & node app/dist/main/builderCli.js encrypt $zip (Join-Path $env:RUNNER_TEMP 'logs.enc')
+          $tag = "build-logs-run$($env:GITHUB_RUN_NUMBER)"
+          & gh release create $tag $zip -R $env:SRC_REPO --draft --title "Build logs (run $($env:GITHUB_RUN_NUMBER))" --notes 'Logs of one app build run.' *> $null
+          if ($LASTEXITCODE -ne 0) { 'The logs could not be stored privately.' } else { 'The logs are on a hidden draft of the private repository.' }
           Remove-Item -Recurse -Force $env:LOGS, $zip
-
-      - name: Upload the encrypted logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: logs-encrypted
-          path: ${{ runner.temp }}/logs.enc
-          if-no-files-found: ignore
-          retention-days: 14
+          $old = & gh api "repos/$($env:SRC_REPO)/releases?per_page=100" --jq '[.[] | select(.draft and (.tag_name | test("^build-logs-run[0-9]+$")))] | sort_by(.created_at) | reverse | .[5:] | .[].id' 2>$null
+          foreach ($id in @($old)) { if ($id -match '^[0-9]+$') { & gh api -X DELETE "repos/$($env:SRC_REPO)/releases/$id" *> $null } }
 
       - name: Red while the tests are red
         if: ${{ !inputs.skip_tests && steps.tests.outcome == 'failure' }}
