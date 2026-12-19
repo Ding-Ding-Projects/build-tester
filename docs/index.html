@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Portfolio of Ding-Ding-Projects: selected open-source projects.">
+  <title>Ding-Ding-Projects &middot; Portfolio</title>
+  <style>
+    :root { --bg:#fbf8fd; --surface:#ffffff; --ink:#1b1b21; --muted:#5d5e6a; --line:#e3e1ec; --accent:#4f5bd5; --accent-ink:#ffffff; --glow:rgba(79,91,213,.18); }
+    @media (prefers-color-scheme: dark) { :root { --bg:#121318; --surface:#1d1e25; --ink:#e4e1e9; --muted:#a9a9b8; --line:#30313b; --accent:#b9c3ff; --accent-ink:#13206b; --glow:rgba(185,195,255,.16); } }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+    a { color:inherit; }
+    .wrap { max-width:1080px; margin:0 auto; padding:0 20px; }
+    header { padding:72px 0 32px; }
+    .avatar { width:72px; height:72px; border-radius:22px; display:grid; place-items:center; background:var(--accent); color:var(--accent-ink); font-weight:700; font-size:30px; box-shadow:0 10px 30px var(--glow); }
+    h1 { font-size:clamp(32px,6vw,52px); line-height:1.1; margin:24px 0 8px; letter-spacing:-.02em; }
+    .lead { color:var(--muted); font-size:18px; margin:0; max-width:60ch; }
+    .stack { color:var(--muted); margin:12px 0 0; }
+    .actions { margin-top:24px; display:flex; gap:12px; flex-wrap:wrap; }
+    .button { display:inline-flex; align-items:center; min-height:44px; padding:0 22px; border-radius:22px; background:var(--accent); color:var(--accent-ink); font-weight:600; text-decoration:none; box-shadow:0 6px 18px var(--glow); }
+    .search { display:flex; gap:10px; align-items:center; margin:8px 0 20px; flex-wrap:wrap; }
+    .search input[type=search] { flex:1 1 260px; min-height:44px; border:1px solid var(--line); border-radius:22px; padding:0 18px; background:var(--surface); color:var(--ink); font:inherit; }
+    .search label { color:var(--muted); display:inline-flex; gap:6px; align-items:center; min-height:44px; }
+    .grid { list-style:none; margin:0; padding:0; display:grid; gap:16px; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); }
+    .card-link { display:flex; flex-direction:column; gap:10px; height:100%; padding:20px; border:1px solid var(--line); border-radius:20px; background:var(--surface); text-decoration:none; transition:transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+    .card-link:hover, .card-link:focus-visible { transform:translateY(-3px); box-shadow:0 12px 28px var(--glow); border-color:var(--accent); outline:none; }
+    .card-title { font-weight:650; font-size:18px; overflow-wrap:anywhere; }
+    .card-text { color:var(--muted); flex:1; overflow-wrap:anywhere; }
+    .card-meta { display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:14px; color:var(--muted); }
+    .chip { padding:2px 10px; border-radius:999px; background:var(--glow); color:var(--ink); }
+    .none { color:var(--muted); }
+    .empty { margin-top:24px; padding:40px; border:1px dashed var(--line); border-radius:24px; color:var(--muted); }
+    .empty p { margin:0; } .empty-title { color:var(--ink); font-size:20px; font-weight:600; margin-bottom:8px !important; }
+    a:focus-visible, input:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+    @media (max-width: 480px) { header { padding:40px 0 20px; } .button, .search input[type=search], .search label { min-height:48px; } .button { width:100%; justify-content:center; } .grid { grid-template-columns:1fr; gap:12px; } }
+    .visually-plain { font-size:20px; margin:24px 0 12px; }
+    footer { color:var(--muted); font-size:14px; padding:48px 0 64px; }
+    .card { animation:rise .45s ease both; }
+    @keyframes rise { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+    @media (prefers-reduced-motion: reduce) { .card { animation:none; } .card-link { transition:none; } .card-link:hover { transform:none; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="avatar" aria-hidden="true">D</div>
+      <h1>Ding-Ding-Projects</h1>
+      <p class="lead">Selected open-source projects, newest first.</p>
+      <p class="stack">Languages: C#, HTML, JavaScript, PowerShell, Python, TypeScript</p>
+      <div class="actions"><a class="button" href="https://github.com/Ding-Ding-Projects">All work on GitHub</a></div>
+    </header>
+    <main>
+      <h2 class="visually-plain">Projects</h2>
+      <div class="search" role="search"><input type="search" id="q" placeholder="Search projects" aria-label="Search projects"><label><input type="checkbox" id="rx"> Pattern</label><span id="status" class="none" aria-live="polite"></span></div>
+      <ul class="grid" id="projects">
+      <li class="card" data-search="vanguard-park league of legends launcher that parks riot vanguard while you are not playing, to avoid its driver causing blue screens. c#">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/vanguard-park">
+          <span class="card-title">vanguard-park</span>
+          <span class="card-text">League of Legends launcher that parks Riot Vanguard while you are not playing, to avoid its driver causing blue screens.</span>
+          <span class="card-meta">
+            <span class="chip">C#</span>
+            
+            <span class="meta">Updated 2026-12-13</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="materialsettings an independent windows 11 settings workspace built in c# and wpf with material design 3. c#">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/MaterialSettings">
+          <span class="card-title">MaterialSettings</span>
+          <span class="card-text">An independent Windows 11 settings workspace built in C# and WPF with Material Design 3.</span>
+          <span class="card-meta">
+            <span class="chip">C#</span>
+            
+            <span class="meta">Updated 2026-12-13</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="bambu-studio-glass-desktop-screenshots no description yet. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/bambu-studio-glass-desktop-screenshots">
+          <span class="card-title">bambu-studio-glass-desktop-screenshots</span>
+          <span class="card-text">No description yet.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-12-13</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="bambu-studio-glass-desktop a desktop port of bambu studio with an html interface and a c++ engine html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/bambu-studio-glass-desktop">
+          <span class="card-title">bambu-studio-glass-desktop</span>
+          <span class="card-text">A desktop port of Bambu Studio with an HTML interface and a C++ engine</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-12-13</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="download-manager wpf download manager and chrome extension for captured downloads and jdownloader feature parity. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/download-manager">
+          <span class="card-title">download-manager</span>
+          <span class="card-text">WPF download manager and Chrome extension for captured downloads and JDownloader feature parity.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-12-10</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="bambu-build validation fixture for release-backed large-file storage and batched repository transfers. javascript">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/bambu-build">
+          <span class="card-title">bambu-build</span>
+          <span class="card-text">Validation fixture for release-backed large-file storage and batched repository transfers.</span>
+          <span class="card-meta">
+            <span class="chip">JavaScript</span>
+            
+            <span class="meta">Updated 2026-12-10</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="monitoring-tools-evidence reviewed public screenshots documenting monitoring-tools html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/monitoring-tools-evidence">
+          <span class="card-title">monitoring-tools-evidence</span>
+          <span class="card-text">Reviewed public screenshots documenting Monitoring-tools</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-12-09</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="lockbox-store encrypted software store: publish password-encrypted installer packages to a container registry and install them silently from a desktop catalog. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/lockbox-store">
+          <span class="card-title">lockbox-store</span>
+          <span class="card-text">Encrypted software store: publish password-encrypted installer packages to a container registry and install them silently from a desktop catalog.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-12-06</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-gns no description yet. python">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-gns">
+          <span class="card-title">material-gns</span>
+          <span class="card-text">No description yet.</span>
+          <span class="card-meta">
+            <span class="chip">Python</span>
+            
+            <span class="meta">Updated 2026-12-02</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-vm-labs-gallery no description yet. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-vm-labs-gallery">
+          <span class="card-title">material-vm-labs-gallery</span>
+          <span class="card-text">No description yet.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-12-02</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-seeds no description yet. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-seeds">
+          <span class="card-title">material-seeds</span>
+          <span class="card-text">No description yet.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-12-02</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-local-cloud a local, aws-compatible cloud for windows: c# wpf console over our own offline engine. not affiliated with aws. c#">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-local-cloud">
+          <span class="card-title">material-local-cloud</span>
+          <span class="card-text">A local, AWS-compatible cloud for Windows: C# WPF console over our own offline engine. Not affiliated with AWS.</span>
+          <span class="card-meta">
+            <span class="chip">C#</span>
+            
+            <span class="meta">Updated 2026-11-30</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="merlin-router-sandbox a disposable asuswrt-merlin router you can break, seeded from the firmware&#39;s own settings table. javascript">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/merlin-router-sandbox">
+          <span class="card-title">merlin-router-sandbox</span>
+          <span class="card-text">A disposable Asuswrt-Merlin router you can break, seeded from the firmware&#39;s own settings table.</span>
+          <span class="card-meta">
+            <span class="chip">JavaScript</span>
+            
+            <span class="meta">Updated 2026-11-30</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="aws-app-deployer-dotnet c# desktop manager for deploying amazon ecr container images to amazon ecs behind an application load balancer. c#">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/aws-app-deployer-dotnet">
+          <span class="card-title">aws-app-deployer-dotnet</span>
+          <span class="card-text">C# desktop manager for deploying Amazon ECR container images to Amazon ECS behind an Application Load Balancer.</span>
+          <span class="card-meta">
+            <span class="chip">C#</span>
+            
+            <span class="meta">Updated 2026-11-29</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="wifi-usage-checker per-application windows wi-fi usage with hourly local git history powershell">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/wifi-usage-checker">
+          <span class="card-title">wifi-usage-checker</span>
+          <span class="card-text">Per-application Windows Wi-Fi usage with hourly local Git history</span>
+          <span class="card-meta">
+            <span class="chip">PowerShell</span>
+            
+            <span class="meta">Updated 2026-11-29</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="printer-door-monitor watch the doors of a bambu lab printer, log every opening and closing, and ring a chime on the printer. runs in docker. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/printer-door-monitor">
+          <span class="card-title">printer-door-monitor</span>
+          <span class="card-text">Watch the doors of a Bambu Lab printer, log every opening and closing, and ring a chime on the printer. Runs in Docker.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-11-29</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-qbitorrent-new no description yet. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-qbitorrent-new">
+          <span class="card-title">material-qbitorrent-new</span>
+          <span class="card-text">No description yet.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-11-28</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="ttc-signal a toronto transit dashboard for live vehicles, delays, arrivals and schedules. html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/ttc-signal">
+          <span class="card-title">ttc-signal</span>
+          <span class="card-text">A Toronto transit dashboard for live vehicles, delays, arrivals and schedules.</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-11-27</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-companion a native desktop companion and an opt-in browser workspace for project documentation sites. javascript">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-companion">
+          <span class="card-title">material-companion</span>
+          <span class="card-text">A native desktop companion and an opt-in browser workspace for project documentation sites.</span>
+          <span class="card-meta">
+            <span class="chip">JavaScript</span>
+            
+            <span class="meta">Updated 2026-11-27</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="home-assistant-integrations-documentation a field guide to home assistant integrations, including built-in components and material packages. python">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/home-assistant-integrations-documentation">
+          <span class="card-title">home-assistant-integrations-documentation</span>
+          <span class="card-text">A field guide to Home Assistant integrations, including built-in components and Material packages.</span>
+          <span class="card-meta">
+            <span class="chip">Python</span>
+            
+            <span class="meta">Updated 2026-11-26</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-asus-router manage an asus router (stock asus or asuswrt-merlin) over ssh from a self-hosted web app: readable controls, previews, a connection-loss guard and one-click undo. javascript">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-asus-router">
+          <span class="card-title">material-asus-router</span>
+          <span class="card-text">Manage an Asus router (stock ASUS or Asuswrt-Merlin) over SSH from a self-hosted web app: readable controls, previews, a connection-loss guard and one-click undo.</span>
+          <span class="card-meta">
+            <span class="chip">JavaScript</span>
+            
+            <span class="meta">Updated 2026-11-25</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="home-assistant-integrations custom home assistant integrations shipped as drag-and-drop .hapkg packages html">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/home-assistant-integrations">
+          <span class="card-title">home-assistant-integrations</span>
+          <span class="card-text">Custom Home Assistant integrations shipped as drag-and-drop .hapkg packages</span>
+          <span class="card-meta">
+            <span class="chip">HTML</span>
+            
+            <span class="meta">Updated 2026-11-24</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="material-actions-creator no description yet. javascript">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/material-actions-creator">
+          <span class="card-title">material-actions-creator</span>
+          <span class="card-text">No description yet.</span>
+          <span class="card-meta">
+            <span class="chip">JavaScript</span>
+            
+            <span class="meta">Updated 2026-11-24</span>
+          </span>
+        </a>
+      </li>
+      <li class="card" data-search="map-editor no description yet. typescript">
+        <a class="card-link" href="https://github.com/Ding-Ding-Projects/map-editor">
+          <span class="card-title">map-editor</span>
+          <span class="card-text">No description yet.</span>
+          <span class="card-meta">
+            <span class="chip">TypeScript</span>
+            
+            <span class="meta">Updated 2026-11-24</span>
+          </span>
+        </a>
+      </li>
+    </ul>
+    </main>
+    <footer>&copy; 2026 Ding-Ding-Projects. Project details come from public repository data.</footer>
+  </div>
+  <script>
+    (function () {
+      var q = document.getElementById('q'), rx = document.getElementById('rx'), status = document.getElementById('status');
+      if (!q) return;
+      var cards = Array.prototype.slice.call(document.querySelectorAll('.card'));
+      function apply() {
+        var text = q.value.trim().toLowerCase(), test = null, shown = 0;
+        if (text && rx.checked) {
+          if (text.length > 200) { status.textContent = 'Pattern is too long.'; return; }
+          try { var re = new RegExp(text, 'i'); test = function (s) { return re.test(s); }; }
+          catch (e) { status.textContent = 'That pattern is not valid.'; return; }
+        } else { test = function (s) { return s.indexOf(text) >= 0; }; }
+        cards.forEach(function (c) { var ok = !text || test(c.getAttribute('data-search')); c.hidden = !ok; if (ok) shown++; });
+        status.textContent = text ? shown + ' of ' + cards.length + ' shown' : '';
+      }
+      q.addEventListener('input', apply); rx.addEventListener('change', apply);
+    })();
+  </script>
+</body>
+</html>
