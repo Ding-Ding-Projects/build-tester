@@ -1,0 +1,116 @@
+# Desktop app build, run by hand on this public repository's free minutes. It checks out a private .NET desktop app,
+# runs its offline self-test, builds the Windows x64 app, and puts the zipped app and every log on a hidden draft
+# release of that private repository. The source location comes only from a secret, the source is read with
+# ORG_TOKEN, and nothing built or logged is uploaded here: the public log shows only step results and counts.
+name: Desktop app build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit of the source to build
+        type: string
+        required: false
+        default: main
+      keep_app:
+        description: Put the zipped app on the private draft too (untick for test-only runs)
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-app-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      SRC_REPO: ${{ secrets.DESKTOP_APP_SOURCE }}
+      GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - name: Check the secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "$GH_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret DESKTOP_APP_SOURCE must be owner/name."; exit 1; }
+          echo "::add-mask::${SRC_REPO#*/}"
+          echo "LOGS=$RUNNER_TEMP/desktop-build-logs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/desktop-build-logs"
+
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.DESKTOP_APP_SOURCE }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Set up .NET from the source's global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Self-test
+        id: tests
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # The source carries its own build steps; this file only calls them, so it names nothing private.
+          & ./scripts/public-builder-ci.ps1 -Step selftest -LogDir $env:LOGS -SummaryFile $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { throw "The self-test is red (exit code $LASTEXITCODE)." }
+
+      - name: Build the Windows app
+        id: app
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'app-out'
+          & ./scripts/public-builder-ci.ps1 -Step app -LogDir $env:LOGS -OutDir $out -SummaryFile $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { throw "The app build stopped (exit code $LASTEXITCODE). The private log says why." }
+          "OUT=$out" >> $env:GITHUB_ENV
+
+      - name: Keep the app and the logs on the private repository
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          KEEP_APP: ${{ inputs.keep_app }}
+          APP_OK: ${{ steps.app.outcome }}
+        run: |
+          # Everything goes only to a hidden draft of the private repository. The newest five drafts are kept.
+          $assets = @()
+          $logs = Join-Path $env:RUNNER_TEMP 'logs.zip'
+          if (Get-ChildItem -LiteralPath $env:LOGS -ErrorAction SilentlyContinue) {
+            Compress-Archive -Path (Join-Path $env:LOGS '*') -DestinationPath $logs -Force
+            $assets += $logs
+          }
+          if ($env:KEEP_APP -eq 'true' -and $env:APP_OK -eq 'success' -and $env:OUT -and (Test-Path $env:OUT)) {
+            $app = Join-Path $env:RUNNER_TEMP 'app-win-x64.zip'
+            Compress-Archive -Path (Join-Path $env:OUT '*') -DestinationPath $app -Force
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $app).Hash.ToLowerInvariant()
+            $sums = Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt'
+            "$hash  app-win-x64.zip" | Set-Content -LiteralPath $sums -Encoding ascii
+            $assets += $app, $sums
+          }
+          if ($assets.Count -eq 0) { 'Nothing to keep.'; exit 0 }
+          $source = (& git rev-parse --verify HEAD).Trim()
+          $tag = "desktop-build-run$($env:GITHUB_RUN_NUMBER)"
+          & gh release create $tag @assets -R $env:SRC_REPO --draft --target $source --title "Desktop build (run $($env:GITHUB_RUN_NUMBER))" --notes "Self-test and app build of $source." *> $null
+          if ($LASTEXITCODE -ne 0) { 'The files could not be stored privately.' } else { "Kept $($assets.Count) files on a hidden draft of the private repository." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY }
+          $old = & gh api "repos/$($env:SRC_REPO)/releases?per_page=100" --jq '[.[] | select(.draft and (.tag_name | test("^desktop-build-run[0-9]+$")))] | sort_by(.created_at) | reverse | .[5:] | .[].id' 2>$null
+          foreach ($id in @($old)) { if ($id -match '^[0-9]+$') { & gh api -X DELETE "repos/$($env:SRC_REPO)/releases/$id" *> $null } }
+
+      - name: Red while the self-test or the build is red
+        if: ${{ steps.tests.outcome == 'failure' || steps.app.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "The self-test or the app build is red, so this run stays red." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
