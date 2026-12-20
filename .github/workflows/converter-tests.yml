@@ -1,0 +1,105 @@
+# Tests for the Hing Teet Hui converter, run by hand on this public repository's free hosted runners.
+# The source repository comes from the `source` input or the CONVERTER_REPO secret and is read with ORG_TOKEN.
+# Nothing is uploaded: the log shows only test results.
+name: Converter tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: owner/name of the converter repository (empty = CONVERTER_REPO secret)
+        type: string
+        required: false
+        default: ''
+      ref:
+        description: Branch, tag or commit to test
+        type: string
+        required: false
+        default: main
+      super:
+        description: Also build a Super Hing Teet Hui (appliance OS) image
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: converter-tests
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.s.outputs.source }}
+    steps:
+      - id: s
+        shell: bash
+        env:
+          INPUT: ${{ inputs.source }}
+          SECRET: ${{ secrets.CONVERTER_REPO }}
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          src="${INPUT:-$SECRET}"
+          [[ "$src" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Give the source input or set the CONVERTER_REPO secret (owner/name)."; exit 1; }
+          [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$REF" != *..* ]] || { echo "The ref input is not a safe name."; exit 1; }
+          echo "source=$src" >> "$GITHUB_OUTPUT"
+
+  unit:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.check.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Unit tests
+        run: npm test 2>&1 | grep -E '^(not )?ok |^# (pass|fail)' ; test "${PIPESTATUS[0]}" -eq 0
+      - name: Syntax check
+        run: npm run check
+
+  docker-roundtrip:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.check.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Day Teet Hui -> Hing Teet Hui -> Day Teet Hui with real Docker
+        run: bash scripts/docker-roundtrip.sh
+
+  super:
+    needs: check
+    if: ${{ inputs.super }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.check.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build a Super Hing Teet Hui image
+        run: bash scripts/super-build.sh iso-efi
