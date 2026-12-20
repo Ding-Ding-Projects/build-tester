@@ -86,6 +86,7 @@ jobs:
           APP_OK: ${{ steps.app.outcome }}
         run: |
           # Everything goes only to a hidden draft of the private repository. The newest five drafts are kept.
+          if (-not $env:LOGS -or -not $env:SRC_REPO) { 'The secrets check stopped the run, so there is nothing to keep.'; exit 0 }
           $assets = @()
           $logs = Join-Path $env:RUNNER_TEMP 'logs.zip'
           if (Get-ChildItem -LiteralPath $env:LOGS -ErrorAction SilentlyContinue) {
