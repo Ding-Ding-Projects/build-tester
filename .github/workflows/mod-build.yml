@@ -10,7 +10,7 @@ on:
       mod:
         description: Which mod to build (all builds every one)
         type: choice
-        options: [all, menyoo, kerosene, vicex, vise, worldsmith, pandamart, ober, leonida, radio, achievements, variable, x3gps, modmee, vicexdarner, truekeys, jf, keystone, mfg, sixm]
+        options: [all, menyoo, kerosene, vicex, vise, worldsmith, ober, radio, achievements, variable, x3gps, modmee, vicexdarner, truekeys, jf, keystone, sixm]
         default: all
 
 permissions:
@@ -33,7 +33,7 @@ jobs:
           MOD: ${{ inputs.mod }}
         run: |
           set -euo pipefail
-          all='["menyoo","kerosene","vicex","vise","worldsmith","pandamart","ober","leonida","radio","achievements","variable","x3gps","modmee","vicexdarner","truekeys","jf","keystone","mfg","sixm"]'
+          all='["menyoo","kerosene","vicex","vise","worldsmith","ober","radio","achievements","variable","x3gps","modmee","vicexdarner","truekeys","jf","keystone","sixm"]'
           if [ "$MOD" = all ]; then echo "mods=$all" >> "$GITHUB_OUTPUT"; else echo "mods=[\"$MOD\"]" >> "$GITHUB_OUTPUT"; fi
 
   build:
