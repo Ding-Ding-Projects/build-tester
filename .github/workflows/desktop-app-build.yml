@@ -1,6 +1,7 @@
 # Desktop app build, run by hand on this public repository's free minutes. It checks out a private .NET desktop app,
-# runs its offline self-test, builds the Windows x64 app, and puts the zipped app and every log on a hidden draft
-# release of that private repository. The source location comes only from a secret, the source is read with
+# runs its offline self-test, builds the Windows x64 app, and, for main with release ticked and everything green,
+# publishes a real (not draft) versioned release of that private repository with its installer and update files.
+# The zipped test build and every log go on a hidden draft release of that private repository. The source location comes only from a secret, the source is read with
 # ORG_TOKEN, and nothing built or logged is uploaded here: the public log shows only step results and counts.
 name: Desktop app build
 
@@ -14,6 +15,11 @@ on:
         default: main
       keep_app:
         description: Put the zipped app on the private draft too (untick for test-only runs)
+        type: boolean
+        required: false
+        default: true
+      release:
+        description: Publish a real release at the next free version (main only, only when everything is green)
         type: boolean
         required: false
         default: true
@@ -52,6 +58,7 @@ jobs:
           repository: ${{ secrets.DESKTOP_APP_SOURCE }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up .NET from the source's global.json
@@ -77,6 +84,32 @@ jobs:
           & ./scripts/public-builder-ci.ps1 -Step app -LogDir $env:LOGS -OutDir $out -SummaryFile $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { throw "The app build stopped (exit code $LASTEXITCODE). The private log says why." }
           "OUT=$out" >> $env:GITHUB_ENV
+
+      - name: Pick the release version
+        id: version
+        if: ${{ inputs.release && inputs.ref == 'main' && steps.tests.outcome == 'success' && steps.app.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          & ./scripts/public-builder-ci.ps1 -Step release-prepare -LogDir $env:LOGS -SummaryFile $env:GITHUB_STEP_SUMMARY -SourceRepo $env:SRC_REPO -BuildRunUrl $runUrl
+          if ($LASTEXITCODE -ne 0) { throw 'No release version could be picked. The private log says why.' }
+
+      - name: Build the installer
+        id: installer
+        if: ${{ steps.version.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          & ./scripts/public-builder-ci.ps1 -Step installer -LogDir $env:LOGS -SummaryFile $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { throw 'The installer build stopped. The private log says why.' }
+
+      - name: Publish the release
+        id: release
+        if: ${{ steps.installer.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          & ./scripts/public-builder-ci.ps1 -Step release-publish -LogDir $env:LOGS -SummaryFile $env:GITHUB_STEP_SUMMARY -SourceRepo $env:SRC_REPO -BuildRunUrl $runUrl
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release stopped. The private log says why.' }
 
       - name: Keep the app and the logs on the private repository
         if: ${{ always() }}
