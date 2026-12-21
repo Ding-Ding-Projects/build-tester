@@ -30,7 +30,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  INPUT_SOURCE: ${{ inputs.source }}
   SECRET_SOURCE: ${{ secrets.CONVERTER_REPO }}
   REF: ${{ inputs.ref }}
 
@@ -48,7 +47,9 @@ jobs:
           ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
         run: |
           set -euo pipefail
-          src="${INPUT_SOURCE:-$SECRET_SOURCE}"
+          # Read the input from the event file so its value is never printed before it is masked.
+          src="$(jq -r '.inputs.source // ""' "$GITHUB_EVENT_PATH")"
+          src="${src:-$SECRET_SOURCE}"
           echo "::add-mask::$src"
           echo "::add-mask::${src#*/}"
           [[ "$src" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Give the source input or set the CONVERTER_REPO secret (owner/name)."; exit 1; }
