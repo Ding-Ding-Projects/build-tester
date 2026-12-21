@@ -21,6 +21,10 @@ on:
         description: Also build an appliance OS image
         type: boolean
         default: true
+      release:
+        description: Publish a release with the desktop builds on the source repository when its version has none yet
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -152,3 +156,28 @@ jobs:
       - name: Build the installer with build-installer.bat
         shell: bash
         run: set -o pipefail; SILENT=1 cmd //c "build-installer.bat" 2>&1 | node scripts/defense/redact.mjs
+      - name: Publish the desktop builds as a release on the source repository
+        if: ${{ inputs.release && inputs.ref == 'main' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          ver="$(node -p "require('./package.json').version")"
+          tag="v$ver"
+          if gh release view "$tag" -R "$src" >/dev/null 2>&1; then echo "Release $tag already exists; nothing to publish."; exit 0; fi
+          exe=(dist/*-"$ver"-portable.exe); setup=(dist/*-"$ver"-setup.exe)
+          [ -f "${exe[0]}" ] && [ -f "${setup[0]}" ] || { echo "A build file is missing; not publishing."; exit 1; }
+          sha_exe="$(sha256sum "${exe[0]}" | cut -d' ' -f1)"; sha_setup="$(sha256sum "${setup[0]}" | cut -d' ' -f1)"
+          commit="$(git rev-parse HEAD)"
+          # Notes come from the source repository's own changelog and are never printed here.
+          node -e '
+            const fs = require("fs"); const v = process.argv[1];
+            const cl = fs.readFileSync("CHANGELOG.md", "utf8");
+            const m = cl.split(/^## /m).find((x) => x.startsWith(v + " "));
+            const lines = (m || "").split("\n").slice(1).join("\n").trim();
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/notes.md", `${lines}\n\n### SHA-256\n\n- portable: \`${process.argv[2]}\`\n- installer: \`${process.argv[3]}\`\n\nBuilt by GitHub Actions from ${process.argv[4]}.\n`);
+          ' "$ver" "$sha_exe" "$sha_setup" "${commit::7}"
+          gh release create "$tag" "${exe[0]}" "${setup[0]}" -R "$src" --target "$commit" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" >/dev/null
+          gh release view "$tag" -R "$src" --json assets --jq '.assets[] | "\(.name | split("-") | .[-1]) \(.size) bytes"' | node scripts/defense/redact.mjs
+          echo "Published $tag with 2 files, read back from the release."
