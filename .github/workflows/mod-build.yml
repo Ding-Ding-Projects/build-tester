@@ -1,0 +1,135 @@
+# Mod build, run by hand on this public repository's free minutes: builds every mod from its own public source with the
+# private app's helper (read with ORG_TOKEN), so the text changes come from the private source at run time and nothing
+# of them is kept here. Each mod's files are zipped, encrypted with BUILD_KEY and published as a hidden DRAFT release of
+# the private repository. The log shows step lines and error lines only. Nothing built is uploaded here.
+name: Mod build
+
+on:
+  workflow_dispatch:
+    inputs:
+      mod:
+        description: Which mod to build (all builds every one)
+        type: choice
+        options: [all, menyoo, kerosene, vicex, vise, worldsmith, pandamart, ober, leonida, radio, achievements, variable, x3gps, modmee, vicexdarner, truekeys, jf, keystone, mfg, sixm]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mod-build-${{ inputs.mod }}
+  cancel-in-progress: false
+
+jobs:
+  list:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    outputs:
+      mods: ${{ steps.pick.outputs.mods }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          MOD: ${{ inputs.mod }}
+        run: |
+          set -euo pipefail
+          all='["menyoo","kerosene","vicex","vise","worldsmith","pandamart","ober","leonida","radio","achievements","variable","x3gps","modmee","vicexdarner","truekeys","jf","keystone","mfg","sixm"]'
+          if [ "$MOD" = all ]; then echo "mods=$all" >> "$GITHUB_OUTPUT"; else echo "mods=[\"$MOD\"]" >> "$GITHUB_OUTPUT"; fi
+
+  build:
+    needs: list
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mod: ${{ fromJSON(needs.list.outputs.mods) }}
+    env:
+      MOD: ${{ matrix.mod }}
+      SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+    steps:
+      - name: Check the secrets
+        shell: bash
+        env:
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO (or DAY_TEET_HUI_SOURCE) must be owner/name."; exit 1; }
+          [ "${#BUILD_KEY}" -ge 32 ] || { echo "Secret BUILD_KEY is not set. Set it up from the app (Set up encrypted builder)."; exit 1; }
+          echo "::add-mask::${SRC_REPO#*/}"
+
+      - name: Check out the private helper
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build helper
+        id: helper
+        shell: pwsh
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          & npm ci --no-audit --no-fund --silent *> $null
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci stopped.' }
+          & node node_modules/typescript/bin/tsc -p tsconfig.main.json
+          if ($LASTEXITCODE -ne 0) { throw 'The helper did not compile.' }
+          "head=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+      - name: Clone, change the text and build
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'mod-work'
+          $out = Join-Path $env:RUNNER_TEMP "mod-out-$env:MOD"
+          & node app/dist/main/modBuildCli.js $env:MOD $work $out
+          if ($LASTEXITCODE -ne 0) { throw "The $env:MOD build stopped." }
+          "OUT=$out" >> $env:GITHUB_ENV
+
+      - name: Zip and encrypt
+        id: seal
+        shell: pwsh
+        env:
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "mod-build-$env:MOD-run$env:GITHUB_RUN_NUMBER.zip"
+          Compress-Archive -Path (Join-Path $env:OUT '*') -DestinationPath $zip -Force
+          & node app/dist/main/builderCli.js encrypt $zip "$zip.enc"
+          if ($LASTEXITCODE -ne 0) { throw 'The zip could not be encrypted.' }
+          Remove-Item -LiteralPath $zip
+          "sealed=$zip.enc" >> $env:GITHUB_OUTPUT
+
+      - name: Publish the hidden draft to the private repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+          SEALED: ${{ steps.seal.outputs.sealed }}
+          HELPER: ${{ steps.helper.outputs.head }}
+        run: |
+          set -euo pipefail
+          tag="mod-build-$MOD-run$GITHUB_RUN_NUMBER"
+          notes=$(printf '%s\n' "Hidden encrypted mod build. Only the app with the same key can decrypt it." "" \
+            "- Mod: $MOD" "- Source commit: $HELPER" "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          gh release create "$tag" "$SEALED" -R "$SRC_REPO" --draft --target "$HELPER" --title "Mod build $MOD (run $GITHUB_RUN_NUMBER)" --notes "$notes" > /dev/null
+          echo "Published the encrypted hidden draft for $MOD." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the newest three drafts of this mod
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --jq "[.[] | select(.draft and (.tag_name | startswith(\"mod-build-$MOD-run\")))] | sort_by(.created_at) | reverse | .[3:] | .[].id")
+          for id in $ids; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "Not a release id." >&2; exit 1; }
+            gh api -X DELETE "repos/$SRC_REPO/releases/$id" > /dev/null
+            echo "Deleted an older draft of $MOD." >> "$GITHUB_STEP_SUMMARY"
+          done
