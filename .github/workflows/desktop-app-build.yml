@@ -4,6 +4,8 @@
 # The zipped test build and every log go on a hidden draft release of that private repository. The source location comes only from a secret, the source is read with
 # ORG_TOKEN, and nothing built or logged is uploaded here: the public log shows only step results and counts.
 name: Desktop app build
+# The run title says only whether this run may publish a release, so the app can show an update that is still being built.
+run-name: ${{ inputs.ref == 'main' && inputs.release && 'Desktop app release build' || 'Desktop app build' }}
 
 on:
   workflow_dispatch:
