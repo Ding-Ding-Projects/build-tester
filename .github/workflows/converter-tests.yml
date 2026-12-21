@@ -1,6 +1,7 @@
-# Tests for the Hing Teet Hui converter, run by hand on this public repository's free hosted runners.
+# Tests for the static site <-> Docker site converter, run by hand on this public repository's free hosted runners.
 # The source repository comes from the `source` input or the CONVERTER_REPO secret and is read with ORG_TOKEN.
-# Nothing is uploaded: the log shows only test results.
+# Nothing is uploaded. The source repository's name is masked, and every log line goes through the
+# source repository's own redactor, so the log shows plain test results only.
 name: Converter tests
 
 on:
@@ -16,8 +17,8 @@ on:
         type: string
         required: false
         default: main
-      super:
-        description: Also build a Super Hing Teet Hui (appliance OS) image
+      appliance:
+        description: Also build an appliance OS image
         type: boolean
         default: true
 
@@ -28,113 +29,100 @@ concurrency:
   group: converter-tests
   cancel-in-progress: false
 
-jobs:
-  check:
-    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-latest
-    outputs:
-      source: ${{ steps.s.outputs.source }}
-    steps:
-      - id: s
-        shell: bash
-        env:
-          INPUT: ${{ inputs.source }}
-          SECRET: ${{ secrets.CONVERTER_REPO }}
-          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
-          REF: ${{ inputs.ref }}
-        run: |
-          set -euo pipefail
-          src="${INPUT:-$SECRET}"
-          [[ "$src" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Give the source input or set the CONVERTER_REPO secret (owner/name)."; exit 1; }
-          [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
-          [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$REF" != *..* ]] || { echo "The ref input is not a safe name."; exit 1; }
-          echo "source=$src" >> "$GITHUB_OUTPUT"
+env:
+  INPUT_SOURCE: ${{ inputs.source }}
+  SECRET_SOURCE: ${{ secrets.CONVERTER_REPO }}
+  REF: ${{ inputs.ref }}
 
+jobs:
   unit:
-    needs: check
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - &source
+        name: Pick the source repository
+        id: s
+        shell: bash
+        env:
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          src="${INPUT_SOURCE:-$SECRET_SOURCE}"
+          echo "::add-mask::$src"
+          echo "::add-mask::${src#*/}"
+          [[ "$src" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Give the source input or set the CONVERTER_REPO secret (owner/name)."; exit 1; }
+          [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$REF" != *..* ]] || { echo "The ref input is not a safe name."; exit 1; }
+          echo "src=$src" >> "$GITHUB_ENV"
+      - &checkout
+        uses: actions/checkout@v4
         with:
-          repository: ${{ needs.check.outputs.source }}
+          repository: ${{ env.src }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - &node
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Unit tests
-        run: npm test 2>&1 | grep -E '^(not )?ok |^# (pass|fail)' ; test "${PIPESTATUS[0]}" -eq 0
+        shell: bash
+        run: set -o pipefail; npm test 2>&1 | grep -E '^(not )?ok |^# (pass|fail)' | node scripts/defense/redact.mjs
       - name: Syntax check
-        run: npm run check
+        shell: bash
+        run: set -o pipefail; npm run check 2>&1 | node scripts/defense/redact.mjs
 
   docker-roundtrip:
-    needs: check
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.check.outputs.source }}
-          token: ${{ secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Day Teet Hui -> Hing Teet Hui -> Day Teet Hui with real Docker
-        run: bash scripts/docker-roundtrip.sh
+      - *source
+      - *checkout
+      - *node
+      - name: Static site to Docker site and back, with real Docker
+        shell: bash
+        run: set -o pipefail; bash scripts/docker-roundtrip.sh 2>&1 | node scripts/defense/redact.mjs
 
   ui:
-    needs: check
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.check.outputs.source }}
-          token: ${{ secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - *source
+      - *checkout
+      - *node
       - name: Install Playwright (uses the runner's Chrome)
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
         run: npm i --no-save --no-audit --no-fund playwright@1 >/dev/null
-      - name: Drive the Yern Geen in Chrome
-        run: node scripts/ui-check.mjs "$RUNNER_TEMP/huishots"
-      - name: Pre-dew the HuiShots to the source repository's huishots branch
+      - name: Drive the app in Chrome
+        shell: bash
+        run: set -o pipefail; node scripts/ui-check.mjs "$RUNNER_TEMP/shots" 2>&1 | node scripts/defense/redact.mjs
+      - name: Push the screenshots to the source repository's screenshots branch
         if: always()
+        shell: bash
         env:
           ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
-          SRC: ${{ needs.check.outputs.source }}
         run: |
           set -euo pipefail
-          [ -d "$RUNNER_TEMP/huishots" ] || exit 0
-          cd "$RUNNER_TEMP/huishots"
-          git init -q -b huishots
+          [ -d "$RUNNER_TEMP/shots" ] || exit 0
+          cd "$RUNNER_TEMP/shots"
+          git init -q -b screenshots
           git -c user.name="Converter tests" -c user.email="actions@users.noreply.github.com" add -A
-          git -c user.name="Converter tests" -c user.email="actions@users.noreply.github.com" commit -qm "HuiShots from ${GITHUB_SHA::7} run ${GITHUB_RUN_ID}"
-          git push -q -f "https://x-access-token:${ORG_TOKEN}@github.com/${SRC}.git" huishots:huishots
-          echo "HuiShots pushed: $(ls | wc -l) files"
+          git -c user.name="Converter tests" -c user.email="actions@users.noreply.github.com" commit -qm "Screenshots from ${GITHUB_SHA::7} run ${GITHUB_RUN_ID}"
+          git push -q -f "https://x-access-token:${ORG_TOKEN}@github.com/${src}.git" screenshots:screenshots
+          echo "Screenshots pushed: $(ls | wc -l) files"
 
-  super:
-    needs: check
-    if: ${{ inputs.super }}
+  appliance:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' && inputs.appliance }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.check.outputs.source }}
-          token: ${{ secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Build a Super Hing Teet Hui image
-        run: bash scripts/super-build.sh iso-efi
+      - *source
+      - *checkout
+      - *node
+      - name: Build an appliance OS image
+        shell: bash
+        run: set -o pipefail; bash scripts/super-build.sh iso-efi 2>&1 | node scripts/defense/redact.mjs
