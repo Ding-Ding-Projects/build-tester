@@ -127,3 +127,28 @@ jobs:
       - name: Build an appliance OS image
         shell: bash
         run: set -o pipefail; bash scripts/super-build.sh iso-efi 2>&1 | node scripts/defense/redact.mjs
+
+  desktop:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - *source
+      - *checkout
+      - *node
+      - name: Build the portable desktop app with build.bat
+        shell: bash
+        run: set -o pipefail; cmd //c "build.bat /s" 2>&1 | node scripts/defense/redact.mjs
+      - name: Start the built desktop app in self-test mode
+        shell: bash
+        run: |
+          set -o pipefail
+          exe="$(ls dist/win-unpacked/*.exe | head -1)"
+          export HTC_SELFTEST_FILE="$PWD/selftest.txt"
+          "$exe" --self-test || true
+          for i in $(seq 1 60); do [ -s selftest.txt ] && break; sleep 1; done
+          node scripts/defense/redact.mjs < selftest.txt
+          grep -q "self-test ok http://127.0.0.1:" selftest.txt
+      - name: Build the installer with build-installer.bat
+        shell: bash
+        run: set -o pipefail; SILENT=1 cmd //c "build-installer.bat" 2>&1 | node scripts/defense/redact.mjs
