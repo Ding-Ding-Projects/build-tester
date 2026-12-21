@@ -1,5 +1,5 @@
-# Mod build, run by hand on this public repository's free minutes: builds every mod from its own public source with the
-# private app's helper (read with ORG_TOKEN), so the text changes come from the private source at run time and nothing
+# Mod build, run by hand or by the App build on this public repository's free minutes: builds every mod whose licence
+# allows changes, from the copy of its public source the private app keeps, with that app's helper (read with ORG_TOKEN), so the text changes come from the private source at run time and nothing
 # of them is kept here. Each mod's files are zipped, encrypted with BUILD_KEY and published as a hidden DRAFT release of
 # the private repository. The log shows step lines and error lines only. Nothing built is uploaded here.
 name: Mod build
@@ -10,7 +10,7 @@ on:
       mod:
         description: Which mod to build (all builds every one)
         type: choice
-        options: [all, menyoo, kerosene, vicex, vise, worldsmith, ober, radio, achievements, variable, x3gps, modmee, vicexdarner, truekeys, jf, keystone, sixm]
+        options: [all, menyoo, kerosene, vise, worldsmith, ober, radio, achievements, variable, x3gps, modmee, truekeys, jf, keystone, sixm]
         default: all
 
 permissions:
@@ -33,7 +33,7 @@ jobs:
           MOD: ${{ inputs.mod }}
         run: |
           set -euo pipefail
-          all='["menyoo","kerosene","vicex","vise","worldsmith","ober","radio","achievements","variable","x3gps","modmee","vicexdarner","truekeys","jf","keystone","sixm"]'
+          all='["menyoo","kerosene","vise","worldsmith","ober","radio","achievements","variable","x3gps","modmee","truekeys","jf","keystone","sixm"]'
           if [ "$MOD" = all ]; then echo "mods=$all" >> "$GITHUB_OUTPUT"; else echo "mods=[\"$MOD\"]" >> "$GITHUB_OUTPUT"; fi
 
   build:

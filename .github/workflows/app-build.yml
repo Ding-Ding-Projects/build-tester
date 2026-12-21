@@ -60,6 +60,17 @@ jobs:
             echo "::warning::The Vodka runner build could not be started. The app release goes on."
           fi
 
+      # The mods with changed text are built the same way: their own workflow, never waited for.
+      - name: Start the mod builds alongside
+        if: ${{ inputs.publish }}
+        shell: bash
+        run: |
+          if gh workflow run mod-build.yml -R "$GITHUB_REPOSITORY" --ref main -f mod=all >/dev/null 2>&1; then
+            echo "Started the mod builds alongside this release." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The mod builds could not be started. The app release goes on."
+          fi
+
       - name: Check out the source
         uses: actions/checkout@v4
         with:
