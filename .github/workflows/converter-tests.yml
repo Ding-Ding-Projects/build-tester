@@ -86,6 +86,41 @@ jobs:
       - name: Day Teet Hui -> Hing Teet Hui -> Day Teet Hui with real Docker
         run: bash scripts/docker-roundtrip.sh
 
+  ui:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.check.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Playwright (uses the runner's Chrome)
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm i --no-save --no-audit --no-fund playwright@1 >/dev/null
+      - name: Drive the Yern Geen in Chrome
+        run: node scripts/ui-check.mjs "$RUNNER_TEMP/huishots"
+      - name: Pre-dew the HuiShots to the source repository's huishots branch
+        if: always()
+        env:
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+          SRC: ${{ needs.check.outputs.source }}
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/huishots" ] || exit 0
+          cd "$RUNNER_TEMP/huishots"
+          git init -q -b huishots
+          git -c user.name="Converter tests" -c user.email="actions@users.noreply.github.com" add -A
+          git -c user.name="Converter tests" -c user.email="actions@users.noreply.github.com" commit -qm "HuiShots from ${GITHUB_SHA::7} run ${GITHUB_RUN_ID}"
+          git push -q -f "https://x-access-token:${ORG_TOKEN}@github.com/${SRC}.git" huishots:huishots
+          echo "HuiShots pushed: $(ls | wc -l) files"
+
   super:
     needs: check
     if: ${{ inputs.super }}
