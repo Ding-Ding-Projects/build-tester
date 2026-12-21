@@ -48,6 +48,18 @@ jobs:
           echo "LOGS=$RUNNER_TEMP/app-build-logs" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/app-build-logs"
 
+      # Every release run also builds the Vodka runner. It starts the separate Runner build workflow and does not wait for
+      # it, so the app release is never held back by the runner build. A failure to start it is reported, not fatal.
+      - name: Start the Vodka runner build alongside
+        if: ${{ inputs.publish }}
+        shell: bash
+        run: |
+          if gh workflow run runner-build.yml -R "$GITHUB_REPOSITORY" --ref main -f runner=vodka >/dev/null 2>&1; then
+            echo "Started the Vodka runner build alongside this release." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The Vodka runner build could not be started. The app release goes on."
+          fi
+
       - name: Check out the source
         uses: actions/checkout@v4
         with:
