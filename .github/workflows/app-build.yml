@@ -154,7 +154,8 @@ jobs:
           $audit = & node ./scripts/audit-private-release.cjs $r.SquirrelDir $r.Version 2>>$log
           if ($LASTEXITCODE -ne 0) { throw 'The privacy audit stopped the upload.' }
           $paths = @(($audit | ConvertFrom-Json).assets | ForEach-Object { (Get-Item -LiteralPath (Join-Path $r.SquirrelDir $_.name)).FullName })
-          if ($paths.Count -lt 3 -or $paths.Count -gt 4) { throw 'Unexpected installer file list.' }
+          # Installer, feed and packages, plus the portable zip from newer sources.
+          if ($paths.Count -lt 3 -or $paths.Count -gt 5) { throw 'Unexpected installer file list.' }
           $source = (& git rev-parse --verify HEAD).Trim()
           $tag = "build-v$($r.Version)-run$($env:GITHUB_RUN_NUMBER)"
           $notes = "Test build, not a release. Installed copies never update to it. Source commit: $source."
