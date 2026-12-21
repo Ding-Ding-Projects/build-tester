@@ -58,7 +58,10 @@ jobs:
           repository: ${{ secrets.DESKTOP_APP_SOURCE }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
+          # One commit plus the version tags (the release step reads them). Never fetch-depth 0: that lists every
+          # branch name of the private source in this public log.
+          fetch-depth: 1
+          fetch-tags: true
           persist-credentials: false
 
       - name: Set up .NET from the source's global.json
