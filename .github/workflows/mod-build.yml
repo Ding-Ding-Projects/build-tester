@@ -121,13 +121,13 @@ jobs:
           gh release create "$tag" "$SEALED" -R "$SRC_REPO" --draft --target "$HELPER" --title "Mod build $MOD (run $GITHUB_RUN_NUMBER)" --notes "$notes" > /dev/null
           echo "Published the encrypted hidden draft for $MOD." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep the newest three drafts of this mod
+      - name: Keep only the newest draft of this mod
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
         run: |
           set -euo pipefail
-          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --jq "[.[] | select(.draft and (.tag_name | startswith(\"mod-build-$MOD-run\")))] | sort_by(.created_at) | reverse | .[3:] | .[].id")
+          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --jq "[.[] | select(.draft and (.tag_name | startswith(\"mod-build-$MOD-run\")))] | sort_by(.created_at) | reverse | .[1:] | .[].id")
           for id in $ids; do
             [[ "$id" =~ ^[0-9]+$ ]] || { echo "Not a release id." >&2; exit 1; }
             gh api -X DELETE "repos/$SRC_REPO/releases/$id" > /dev/null
