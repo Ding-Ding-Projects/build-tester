@@ -140,6 +140,9 @@ jobs:
         env:
           HUI_SOURCE: ${{ steps.source.outputs.sha }}
           HUI_SKIP_TESTS: 'true'
+          # The installer carries the kept sources and the newest ready-built runner, so both must be there.
+          HUI_REQUIRE_SOURCES: 'true'
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
           $source = & git rev-parse --verify HEAD
           if ($LASTEXITCODE -ne 0 -or $source -cne $env:HUI_SOURCE) { throw 'The pinned release source changed.' }

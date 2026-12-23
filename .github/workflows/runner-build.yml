@@ -84,52 +84,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ($env:VARIANT -cnotin @('vodka', 'vodka-rdna')) { throw 'Unknown runner.' }
-          $source = $env:SOURCE.Trim()
-          if ($source -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$' -or $source.Contains('..')) { throw 'The source input is not a safe name.' }
-          if ($source -ceq 'default') { $source = if ($env:VARIANT -ceq 'vodka') { 'copy' } else { 'stable' } }
-          $url = & node -e "const r=require('./app/dist/shared/builtinRunners.js').BUILTIN_RUNNERS.find(x=>x.id===process.argv[1]);process.stdout.write(r?r.gitUrl:'')" $env:VARIANT
-          if ($url -cnotmatch '^https://github\.com/[\w.-]+/[\w.-]+$') { throw "No GitHub address for $env:VARIANT." }
-          $copy = $false
-          if ($source -ceq 'copy') {
-            if ($env:VARIANT -cne 'vodka') { throw "The copy is for vodka only. Use stable, experimental or a tag." }
-            $note = Get-Content -Raw -LiteralPath 'VODKA_COPY.md'
-            if ($note -cnotmatch '- Upstream commit: `([0-9a-f]{40})`') { throw 'The copy names no upstream commit.' }
-            $head = $Matches[1]
-            Copy-Item -Recurse -LiteralPath 'vodka' -Destination $env:SRC
-            & git -C $env:SRC init -q
-            & git -C $env:SRC -c user.name='Claude' -c user.email='noreply@anthropic.com' add -A
-            & git -C $env:SRC -c user.name='Claude' -c user.email='noreply@anthropic.com' commit -q -m "copy $head"
-            if ($LASTEXITCODE -ne 0) { throw 'The copy could not be made a git tree.' }
-            $ref = 'copy'; $copy = $true
-          } else {
-            $ref = $source
-            if ($source -ceq 'stable') {
-              $repo = $url -replace '^https://github\.com/', ''
-              $ref = (& gh api "repos/$repo/releases/latest" --jq '.tag_name').Trim()
-              if ($LASTEXITCODE -ne 0 -or -not $ref) { throw "$env:VARIANT has no published release. Use experimental." }
-            }
-            $branch = @()
-            if ($ref -cne 'experimental') {
-              & git check-ref-format --allow-onelevel $ref
-              if ($LASTEXITCODE -ne 0) { throw "The tag $ref is not a safe ref." }
-              $branch = @('--branch', $ref)
-            }
-            & git clone -q --depth 1 @branch -- $url $env:SRC
-            if ($LASTEXITCODE -ne 0) { throw "git clone of $url ($ref) failed." }
-            $head = (& git -C $env:SRC rev-parse HEAD).Trim()
-          }
-          $toolchain = 'stable'
-          $file = Join-Path $env:SRC 'rust-toolchain.toml'
-          if ((Test-Path $file) -and ((Get-Content -Raw $file) -match '(?m)^\s*channel\s*=\s*"([^"]+)"')) { $toolchain = $Matches[1] }
-          $helper = (& git rev-parse HEAD).Trim()
-          "url=$url" >> $env:GITHUB_OUTPUT
-          "ref=$ref" >> $env:GITHUB_OUTPUT
-          "head=$head" >> $env:GITHUB_OUTPUT
-          "copy=$($copy.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "toolchain=$toolchain" >> $env:GITHUB_OUTPUT
-          "helper=$helper" >> $env:GITHUB_OUTPUT
-          "Runner source: $url at $ref ($head), toolchain $toolchain." >> $env:GITHUB_STEP_SUMMARY
+          $line = & node app/dist/main/vodkaDerMachine.js source --variant $env:VARIANT --source $env:SOURCE --dir $env:SRC
+          if ($LASTEXITCODE -ne 0) { throw 'The runner source could not be fetched.' }
+          "helper=$((& git rev-parse HEAD).Trim())" >> $env:GITHUB_OUTPUT
+          $line | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
       - name: Cargo download cache
         uses: actions/cache@v4
