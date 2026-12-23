@@ -1,0 +1,245 @@
+# Generated. Regenerate from the source instead of editing.
+name: Build 1
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source branch, tag or commit to build
+        type: string
+        required: false
+        default: main
+permissions:
+  contents: read
+concurrency:
+  group: build-1-${{ inputs.ref }}
+  cancel-in-progress: false
+jobs:
+  j1:
+    name: Build j1
+    if: github.repository == 'Ding-Ding-Projects/build-tester'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      EPB_SRC_REPO: ${{ secrets.BUILD_SOURCE }}
+      EPB_SRC_TOKEN: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+      EPB_KEEP: "30"
+      EPB_LEG: ${{ strategy.job-index }}
+    steps:
+      - name: Check the secrets
+        shell: bash
+        run: |-
+          set -euo pipefail
+          [ -n "$EPB_SRC_TOKEN" ] || { echo "Neither BUILD_SOURCE_TOKEN nor ORG_TOKEN is set."; exit 1; }
+          [[ "$EPB_SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret BUILD_SOURCE must be owner/name."; exit 1; }
+          echo "::add-mask::${EPB_SRC_REPO#*/}"
+          echo "EPB_SRC_OWNER=${EPB_SRC_REPO%%/*}" >> "$GITHUB_ENV"
+          echo "EPB_LOGS=$RUNNER_TEMP/epb-logs" >> "$GITHUB_ENV"
+          echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.BUILD_SOURCE }}
+          token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Pin the source
+        shell: bash
+        env:
+          EPB_INPUT_REF: ${{ inputs.ref }}
+        run: |-
+          set -euo pipefail
+          echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          ref="$EPB_INPUT_REF"
+          if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi
+          echo "EPB_SRC_REF_NAME=$ref" >> "$GITHUB_ENV"
+          [ -f .builder/run.cjs ] || { echo "The source has no converted builder files on this ref."; exit 1; }
+      - name: Build
+        id: build
+        uses: ./.builder/j1
+      - name: Send the output and logs back to the source
+        if: always()
+        shell: bash
+        env:
+          EPB_JOB_STATUS: ${{ steps.build.outcome }}
+        run: |-
+          if [ -f .builder/run.cjs ]; then node .builder/run.cjs deliver j1; else echo "Nothing to send back."; fi
+          rm -rf "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out" "$RUNNER_TEMP/epb-scripts"
+  j2:
+    name: Build j2
+    if: github.repository == 'Ding-Ding-Projects/build-tester'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      EPB_SRC_REPO: ${{ secrets.BUILD_SOURCE }}
+      EPB_SRC_TOKEN: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+      EPB_KEEP: "30"
+      EPB_LEG: ${{ strategy.job-index }}
+    steps:
+      - name: Check the secrets
+        shell: bash
+        run: |-
+          set -euo pipefail
+          [ -n "$EPB_SRC_TOKEN" ] || { echo "Neither BUILD_SOURCE_TOKEN nor ORG_TOKEN is set."; exit 1; }
+          [[ "$EPB_SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret BUILD_SOURCE must be owner/name."; exit 1; }
+          echo "::add-mask::${EPB_SRC_REPO#*/}"
+          echo "EPB_SRC_OWNER=${EPB_SRC_REPO%%/*}" >> "$GITHUB_ENV"
+          echo "EPB_LOGS=$RUNNER_TEMP/epb-logs" >> "$GITHUB_ENV"
+          echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.BUILD_SOURCE }}
+          token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Pin the source
+        shell: bash
+        env:
+          EPB_INPUT_REF: ${{ inputs.ref }}
+        run: |-
+          set -euo pipefail
+          echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          ref="$EPB_INPUT_REF"
+          if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi
+          echo "EPB_SRC_REF_NAME=$ref" >> "$GITHUB_ENV"
+          [ -f .builder/run.cjs ] || { echo "The source has no converted builder files on this ref."; exit 1; }
+      - name: Build
+        id: build
+        uses: ./.builder/j2
+      - name: Send the output and logs back to the source
+        if: always()
+        shell: bash
+        env:
+          EPB_JOB_STATUS: ${{ steps.build.outcome }}
+        run: |-
+          if [ -f .builder/run.cjs ]; then node .builder/run.cjs deliver j2; else echo "Nothing to send back."; fi
+          rm -rf "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out" "$RUNNER_TEMP/epb-scripts"
+  j3:
+    name: Build j3
+    if: github.repository == 'Ding-Ding-Projects/build-tester'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+            optional: false
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            optional: true
+    continue-on-error: ${{ matrix.optional }}
+    permissions:
+      contents: read
+    env:
+      EPB_SRC_REPO: ${{ secrets.BUILD_SOURCE }}
+      EPB_SRC_TOKEN: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+      EPB_KEEP: "30"
+      EPB_LEG: ${{ strategy.job-index }}
+      EPB_M_arch: ${{ matrix.arch }}
+    steps:
+      - name: Check the secrets
+        shell: bash
+        run: |-
+          set -euo pipefail
+          [ -n "$EPB_SRC_TOKEN" ] || { echo "Neither BUILD_SOURCE_TOKEN nor ORG_TOKEN is set."; exit 1; }
+          [[ "$EPB_SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret BUILD_SOURCE must be owner/name."; exit 1; }
+          echo "::add-mask::${EPB_SRC_REPO#*/}"
+          echo "EPB_SRC_OWNER=${EPB_SRC_REPO%%/*}" >> "$GITHUB_ENV"
+          echo "EPB_LOGS=$RUNNER_TEMP/epb-logs" >> "$GITHUB_ENV"
+          echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.BUILD_SOURCE }}
+          token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Pin the source
+        shell: bash
+        env:
+          EPB_INPUT_REF: ${{ inputs.ref }}
+        run: |-
+          set -euo pipefail
+          echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          ref="$EPB_INPUT_REF"
+          if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi
+          echo "EPB_SRC_REF_NAME=$ref" >> "$GITHUB_ENV"
+          [ -f .builder/run.cjs ] || { echo "The source has no converted builder files on this ref."; exit 1; }
+      - name: Build
+        id: build
+        uses: ./.builder/j3
+      - name: Send the output and logs back to the source
+        if: always()
+        shell: bash
+        env:
+          EPB_JOB_STATUS: ${{ steps.build.outcome }}
+        run: |-
+          if [ -f .builder/run.cjs ]; then node .builder/run.cjs deliver j3; else echo "Nothing to send back."; fi
+          rm -rf "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out" "$RUNNER_TEMP/epb-scripts"
+  j4:
+    name: Build j4
+    if: github.repository == 'Ding-Ding-Projects/build-tester'
+    runs-on: ubuntu-24.04
+    needs:
+      - j1
+      - j2
+      - j3
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      EPB_SRC_REPO: ${{ secrets.BUILD_SOURCE }}
+      EPB_SRC_TOKEN: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+      EPB_KEEP: "30"
+      EPB_LEG: ${{ strategy.job-index }}
+    steps:
+      - name: Check the secrets
+        shell: bash
+        run: |-
+          set -euo pipefail
+          [ -n "$EPB_SRC_TOKEN" ] || { echo "Neither BUILD_SOURCE_TOKEN nor ORG_TOKEN is set."; exit 1; }
+          [[ "$EPB_SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret BUILD_SOURCE must be owner/name."; exit 1; }
+          echo "::add-mask::${EPB_SRC_REPO#*/}"
+          echo "EPB_SRC_OWNER=${EPB_SRC_REPO%%/*}" >> "$GITHUB_ENV"
+          echo "EPB_LOGS=$RUNNER_TEMP/epb-logs" >> "$GITHUB_ENV"
+          echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.BUILD_SOURCE }}
+          token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Pin the source
+        shell: bash
+        env:
+          EPB_INPUT_REF: ${{ inputs.ref }}
+        run: |-
+          set -euo pipefail
+          echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          ref="$EPB_INPUT_REF"
+          if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi
+          echo "EPB_SRC_REF_NAME=$ref" >> "$GITHUB_ENV"
+          [ -f .builder/run.cjs ] || { echo "The source has no converted builder files on this ref."; exit 1; }
+      - name: Build
+        id: build
+        uses: ./.builder/j4
+      - name: Send the output and logs back to the source
+        if: always()
+        shell: bash
+        env:
+          EPB_JOB_STATUS: ${{ steps.build.outcome }}
+        run: |-
+          if [ -f .builder/run.cjs ]; then node .builder/run.cjs deliver j4; else echo "Nothing to send back."; fi
+          rm -rf "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out" "$RUNNER_TEMP/epb-scripts"
