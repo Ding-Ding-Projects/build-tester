@@ -1,0 +1,46 @@
+# Reads what a workflow needs to know from map.json in the private index repository, so a new workflow needs no secret of
+# its own for a repository name, a project name or an address. Only real credentials stay secrets: the token that reads
+# the map, and any key or API token the job uses. Every value is masked before anything can print it.
+#
+#   - id: where
+#     uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+#     with: { token: "${{ secrets.ORG_TOKEN }}", index: "${{ secrets.INDEX_SOURCE }}" }
+#
+# After it: steps.where.outputs.source and SRC_REPO are the repository this workflow builds, LOG_REPO is where its logs
+# go, and each entry of the workflow's "settings" is an environment variable (names start with SET_).
+name: Private settings
+description: Which private repository this workflow is for, and its settings
+inputs:
+  token: { description: A token that can read the private index repository, required: true }
+  index: { description: The private index repository as owner/name, required: true }
+outputs:
+  source: { description: The repository this workflow builds, value: "${{ steps.read.outputs.source }}" }
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        INDEX: ${{ inputs.index }}
+        WORKFLOW_REF: ${{ github.workflow_ref }}
+      run: |
+        set -euo pipefail
+        name='^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+        [ -n "$GH_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+        [[ "$INDEX" =~ $name ]] || { echo "Secret INDEX_SOURCE must be owner/name."; exit 1; }
+        echo "::add-mask::${INDEX#*/}"
+        file=${WORKFLOW_REF%@*}; file=${file##*/}
+        map=$(gh api "repos/$INDEX/contents/map.json" -H 'Accept: application/vnd.github.raw' 2>/dev/null) || { echo "The private settings could not be read."; exit 1; }
+        flow=$(jq -c --arg f "$file" '[.workflows[] | select(.file == $f and (.gone | not))] | if length == 1 then .[0] else empty end' <<<"$map")
+        [ -n "$flow" ] || { echo "The private settings have no entry for $file."; exit 1; }
+        source=$(jq -r --argjson w "$flow" '.products[] | select(.id == $w.product) | .oak' <<<"$map" | tr -d '\r')
+        [[ "$source" =~ $name ]] || { echo "The private settings name no repository for $file."; exit 1; }
+        echo "::add-mask::${source#*/}"
+        # Mask every setting first, then hand them on. One plain line each, and only names that start with SET_.
+        jq -e '(.settings // {}) | to_entries | all((.key | test("^SET_[A-Z0-9_]{1,40}$")) and (.value | type == "string" and (test("[\r\n]") | not)))' <<<"$flow" > /dev/null \
+          || { echo "A private setting of $file has a bad name or value."; exit 1; }
+        jq -r '(.settings // {})[] | select(length > 0) | "::add-mask::" + .' <<<"$flow" | tr -d '\r'
+        { jq -r '(.settings // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$flow" | tr -d '\r'; echo "SRC_REPO=$source"; echo "LOG_REPO=$INDEX"; } >> "$GITHUB_ENV"
+        echo "source=$source" >> "$GITHUB_OUTPUT"
+        echo "Private settings read for $file."

@@ -46,8 +46,14 @@ jobs:
         mod: ${{ fromJSON(needs.list.outputs.mods) }}
     env:
       MOD: ${{ matrix.mod }}
-      SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
     steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
       - name: Check the secrets
         shell: bash
         env:
@@ -56,14 +62,14 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
-          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO (or DAY_TEET_HUI_SOURCE) must be owner/name."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "The private settings must name the source as owner/name."; exit 1; }
           [ "${#BUILD_KEY}" -ge 32 ] || { echo "Secret BUILD_KEY is not set. Set it up from the app (Set up encrypted builder)."; exit 1; }
           echo "::add-mask::${SRC_REPO#*/}"
 
       - name: Check out the private helper
         uses: actions/checkout@v4
         with:
-          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: main
           persist-credentials: false
@@ -90,7 +96,8 @@ jobs:
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'mod-work'
           $out = Join-Path $env:RUNNER_TEMP "mod-out-$env:MOD"
-          & node app/dist/main/modBuildCli.js $env:MOD $work $out
+          New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
+          & node app/dist/main/modBuildCli.js $env:MOD $work $out 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/build.txt')
           if ($LASTEXITCODE -ne 0) { throw "The $env:MOD build stopped." }
           "OUT=$out" >> $env:GITHUB_ENV
 
@@ -133,3 +140,11 @@ jobs:
             gh api -X DELETE "repos/$SRC_REPO/releases/$id" > /dev/null
             echo "Deleted an older draft of $MOD." >> "$GITHUB_STEP_SUMMARY"
           done
+
+      - name: Keep the readable log privately
+        if: ${{ always() }}
+        uses: Ding-Ding-Projects/build-tester/.github/actions/keep-log@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          name: mod-build-${{ matrix.mod }}
+          folder: ${{ runner.temp }}/kept-logs

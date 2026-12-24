@@ -2,7 +2,7 @@
 # publishes it as a release of that private repository. The source location comes only from a secret, the source is
 # read and published with ORG_TOKEN, and nothing built is uploaded here: the installer files go straight to the
 # private repository's release. Command output stays in files; the log shows only step results and counts, and the
-# files are kept on a hidden draft of the private repository.
+# files are kept as a release of the private index repository.
 # Green tests: a normal release. Red tests: the same files go on a test prerelease that installed copies never take,
 # and the run ends red.
 name: App build
@@ -39,17 +39,23 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     env:
-      SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
       GH_TOKEN: ${{ secrets.ORG_TOKEN }}
-      HUI_PUBLISH_TO_PRIVATE: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
     steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
       - name: Check the secrets
         shell: bash
         run: |
           set -euo pipefail
           [ -n "$GH_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
-          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO (or DAY_TEET_HUI_SOURCE) must be owner/name."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "The private settings must name the source as owner/name."; exit 1; }
           echo "::add-mask::${SRC_REPO#*/}"
+          echo "HUI_PUBLISH_TO_PRIVATE=$SRC_REPO" >> "$GITHUB_ENV"
           echo "LOGS=$RUNNER_TEMP/app-build-logs" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/app-build-logs"
 
@@ -80,7 +86,7 @@ jobs:
       - name: Check out the source
         uses: actions/checkout@v4
         with:
-          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: main
           fetch-depth: 0
@@ -186,21 +192,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The test prerelease could not be made.' }
           "Test prerelease $tag published with $($paths.Count) files." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
-      - name: Keep the logs on the private repository
+      - name: Keep the readable log privately
         if: ${{ always() }}
-        shell: pwsh
-        run: |
-          # The logs go only to a hidden draft of the private repository (readable there, never on this public one).
-          # The newest five log drafts are kept.
-          $zip = Join-Path $env:RUNNER_TEMP 'logs.zip'
-          if (-not (Get-ChildItem -LiteralPath $env:LOGS -ErrorAction SilentlyContinue)) { 'No logs.'; exit 0 }
-          Compress-Archive -Path (Join-Path $env:LOGS '*') -DestinationPath $zip -Force
-          $tag = "build-logs-run$($env:GITHUB_RUN_NUMBER)"
-          & gh release create $tag $zip -R $env:SRC_REPO --draft --title "Build logs (run $($env:GITHUB_RUN_NUMBER))" --notes 'Logs of one app build run.' *> $null
-          if ($LASTEXITCODE -ne 0) { 'The logs could not be stored privately.' } else { 'The logs are on a hidden draft of the private repository.' }
-          Remove-Item -Recurse -Force $env:LOGS, $zip
-          $old = & gh api "repos/$($env:SRC_REPO)/releases?per_page=100" --jq '[.[] | select(.draft and (.tag_name | test("^build-logs-run[0-9]+$")))] | sort_by(.created_at) | reverse | .[5:] | .[].id' 2>$null
-          foreach ($id in @($old)) { if ($id -match '^[0-9]+$') { & gh api -X DELETE "repos/$($env:SRC_REPO)/releases/$id" *> $null } }
+        uses: Ding-Ding-Projects/build-tester/.github/actions/keep-log@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          name: app-build
+          folder: ${{ env.LOGS }}
 
       - name: Red while the tests are red
         if: ${{ !inputs.skip_tests && steps.tests.outcome == 'failure' }}

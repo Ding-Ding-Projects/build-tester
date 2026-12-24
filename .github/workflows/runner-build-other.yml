@@ -34,8 +34,14 @@ jobs:
     env:
       RUNNER_ID: ${{ inputs.runner }}
       GIT_URL: ${{ inputs.git_url }}
-      SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
     steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
       - name: Check the secrets and inputs
         shell: bash
         env:
@@ -44,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
-          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO (or DAY_TEET_HUI_SOURCE) must be owner/name."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "The private settings must name the source as owner/name."; exit 1; }
           [ "${#BUILD_KEY}" -ge 32 ] || { echo "Secret BUILD_KEY is not set. Set it up from the app (Set up encrypted builder)."; exit 1; }
           case "$RUNNER_ID" in sandbar|victory-bogdy|custom|custom2|custom3) ;; *) echo "Unknown runner."; exit 1;; esac
           if [ -n "$GIT_URL" ]; then
@@ -55,7 +61,7 @@ jobs:
       - name: Check out the private helper
         uses: actions/checkout@v4
         with:
-          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: main
           persist-credentials: false
@@ -83,16 +89,20 @@ jobs:
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'runners'
           $out = Join-Path $env:RUNNER_TEMP 'runner-out'
-          $log = Join-Path $env:RUNNER_TEMP 'build.txt'
+          New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
+          $log = Join-Path $env:RUNNER_TEMP 'kept-logs/build.txt'
           $args = @('app/dist/main/runnerBuildCli.js', 'generic', '--runner', $env:RUNNER_ID, '--root', $root, '--out', $out)
           if ($env:GIT_URL) { $args += @('--git-url', $env:GIT_URL) }
-          "LOG=$log" >> $env:GITHUB_ENV
           & node @args *> $log
           $code = $LASTEXITCODE
           $lines = @(Get-Content -LiteralPath $log)
-          # The log stays private: only counts here, the log itself goes encrypted to a private draft.
+          # The log stays private: only counts here, the log itself goes to a private release.
           "Build log: $($lines.Count) lines, $(@($lines | Where-Object { $_ -match '^\[!!\]' }).Count) problem lines." | Write-Host
-          if ($code -ne 0) { throw "The build stopped with code $code." }
+          if ($code -ne 0) {
+            # The helper names only an error code, a crate and an exit code here, never a line of the log.
+            $where = @(Get-Content -LiteralPath $env:GITHUB_ENV | Where-Object { $_ -like 'BUILD_STOPPED_AT=*' })
+            throw "The build stopped with code $code. $($where -replace '^BUILD_STOPPED_AT=', '')"
+          }
 
       - name: Encrypt the zip
         id: seal
@@ -137,17 +147,10 @@ jobs:
             echo "Deleted an older draft of $RUNNER_ID." >> "$GITHUB_STEP_SUMMARY"
           done
 
-      - name: Keep the failed build's log in a private draft
-        if: ${{ failure() && env.LOG != '' }}
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
-          BUILD_KEY: ${{ secrets.BUILD_KEY }}
-        run: |
-          if (-not (Test-Path -LiteralPath $env:LOG)) { exit 0 }
-          $sealed = "$($env:LOG).enc"
-          & node app/dist/main/builderCli.js encrypt $env:LOG $sealed
-          if ($LASTEXITCODE -ne 0) { exit 0 }
-          $tag = "runner-build-log-$($env:RUNNER_ID)-run$($env:GITHUB_RUN_NUMBER)"
-          & gh release create $tag $sealed -R $env:SRC_REPO --draft --title "Runner build log $($env:RUNNER_ID) (run $($env:GITHUB_RUN_NUMBER))" --notes "Encrypted log of a failed runner build." *> $null
-          "The encrypted build log is on the private draft $tag." >> $env:GITHUB_STEP_SUMMARY
+      - name: Keep the readable log privately
+        if: ${{ always() }}
+        uses: Ding-Ding-Projects/build-tester/.github/actions/keep-log@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          name: runner-build-other-${{ inputs.runner }}
+          folder: ${{ runner.temp }}/kept-logs

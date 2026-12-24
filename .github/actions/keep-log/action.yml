@@ -1,0 +1,39 @@
+# Keeps the readable log files of one run as a release of the private index repository (LOG_REPO, from private-settings).
+# Nothing of them reaches this public repository. It stores nothing when that repository is not private, and a log that
+# could not be stored never turns a run red. The newest 20 releases of each kind stay.
+name: Keep log
+description: Store the readable logs of this run privately
+inputs:
+  token: { description: A token that can write releases in the private index repository, required: true }
+  name: { description: "What ran, in lowercase letters, digits and dashes", required: true }
+  folder: { description: The folder with the log files, required: true }
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        NAME: ${{ inputs.name }}
+        FOLDER: ${{ inputs.folder }}
+        RESULT: ${{ job.status }}
+      run: |
+        $repo = $env:LOG_REPO
+        if (-not $repo) { 'No private settings, so no log was stored.'; exit 0 }
+        if ($env:NAME -cnotmatch '^[a-z0-9-]{1,60}$') { 'The log has no safe name.'; exit 0 }
+        if (-not $env:FOLDER -or -not (Get-ChildItem -LiteralPath $env:FOLDER -Recurse -File -ErrorAction SilentlyContinue)) { 'No logs.'; exit 0 }
+        if ("$(& gh repo view $repo --json visibility --jq .visibility 2>$null)" -cne 'PRIVATE') { 'The log repository is not private, so no log was stored.'; exit 0 }
+        $kind = "log-$($env:NAME)"
+        $tag = "$kind-run$($env:GITHUB_RUN_NUMBER)-$($env:GITHUB_RUN_ATTEMPT)"
+        $zip = Join-Path $env:RUNNER_TEMP "$tag.zip"
+        Compress-Archive -Path (Join-Path $env:FOLDER '*') -DestinationPath $zip -Force
+        $notes = "- For: $($env:SRC_REPO)`n- Result: $($env:RESULT)`n- Run: $($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
+        & gh release create $tag $zip -R $repo --title "$($env:NAME) log (run $($env:GITHUB_RUN_NUMBER), $($env:RESULT))" --notes $notes *> $null
+        $ok = $LASTEXITCODE -eq 0
+        Remove-Item -LiteralPath $zip -Force
+        if (-not $ok) { 'The log could not be stored privately.'; exit 0 }
+        'The readable log is on a private release.' | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+        $rows = & gh api "repos/$repo/releases?per_page=100" --jq '.[] | [.created_at, .tag_name] | @tsv' 2>$null
+        $same = "^$([regex]::Escape($kind))-run[0-9]+-[0-9]+$"
+        $old = @($rows | ForEach-Object { , ("$_" -split "`t") } | Where-Object { $_[1] -cmatch $same } | Sort-Object { $_[0] } -Descending | Select-Object -Skip 20)
+        foreach ($row in $old) { & gh release delete $row[1] -R $repo --yes --cleanup-tag *> $null }
+        exit 0

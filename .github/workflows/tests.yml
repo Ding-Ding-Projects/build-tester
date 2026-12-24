@@ -1,7 +1,7 @@
 # Typecheck and tests for a private source, run on this public repository's free hosted runners.
-# Manual only. The source's location comes from the PRIVATE_REPO secret (or DAY_TEET_HUI_SOURCE, the same source) and it is read with ORG_TOKEN; neither is
-# written to files or logs. The full report is encrypted with BUILD_KEY before upload (or, with no key yet, kept on a
-# hidden draft of the private repository); the log shows only counts.
+# Manual only. The source's location comes from the private settings and it is read with ORG_TOKEN; neither is
+# written to files or logs. The full report is encrypted with BUILD_KEY before upload, and
+# kept readable as a release of the private index repository; the log shows only counts.
 name: Tests
 
 on:
@@ -26,26 +26,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
       - name: Check the secrets are set
         shell: bash
         env:
-          PRIVATE_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
           ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
           REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
           missing=()
-          [[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || missing+=(PRIVATE_REPO)
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || missing+=(INDEX_SOURCE)
           [ -n "$ORG_TOKEN" ] || missing+=(ORG_TOKEN)
           if [ "${#missing[@]}" -gt 0 ]; then echo "Missing or too short secrets: ${missing[*]}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
-          echo "::add-mask::${PRIVATE_REPO#*/}"
+          echo "::add-mask::${SRC_REPO#*/}"
           [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$REF" != *..* ]] || { echo "The ref input is not a safe name." >&2; exit 1; }
 
       - name: Check out the source
         uses: actions/checkout@v4
         with:
-          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: ${{ inputs.ref }}
           path: src
@@ -73,7 +79,6 @@ jobs:
         env:
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
-          PRIVATE_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
           REPORT: ${{ steps.run.outputs.report }}
           CODE: ${{ steps.run.outputs.code }}
         run: |
@@ -82,13 +87,8 @@ jobs:
           echo "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "${#BUILD_KEY}" -ge 32 ]; then
             node dist/main/builderCli.js encrypt "$REPORT" "$RUNNER_TEMP/report.enc"
-          else
-            # No key yet: the report goes only to a hidden draft of the private repository, never to this public one.
-            gh release create "test-report-run$GITHUB_RUN_NUMBER" "$REPORT" -R "$PRIVATE_REPO" --draft \
-              --title "Test report (run $GITHUB_RUN_NUMBER)" --notes "Typecheck and test output of one run." > /dev/null \
-              && echo "The full report is on a hidden draft of the private repository." || echo "The report could not be stored privately."
           fi
-          rm -f "$REPORT"
+          mkdir -p "$RUNNER_TEMP/kept-logs" && mv "$REPORT" "$RUNNER_TEMP/kept-logs/tests.txt"
           echo "Exit code: $CODE" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the encrypted report
@@ -98,6 +98,14 @@ jobs:
           path: ${{ runner.temp }}/report.enc
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Keep the readable log privately
+        if: ${{ always() }}
+        uses: Ding-Ding-Projects/build-tester/.github/actions/keep-log@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          name: tests
+          folder: ${{ runner.temp }}/kept-logs
 
       - name: Result
         shell: bash

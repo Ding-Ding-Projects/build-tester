@@ -39,8 +39,14 @@ jobs:
       VARIANT: ${{ inputs.runner }}
       SOURCE: ${{ inputs.source }}
       CPU_TARGET: ${{ inputs.cpu_target }}
-      SRC_REPO: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
     steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
       - name: Check the secrets
         shell: bash
         env:
@@ -49,14 +55,14 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
-          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO (or DAY_TEET_HUI_SOURCE) must be owner/name."; exit 1; }
+          [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "The private settings must name the source as owner/name."; exit 1; }
           [ "${#BUILD_KEY}" -ge 32 ] || { echo "Secret BUILD_KEY is not set. Set it up from the app (Set up encrypted builder)."; exit 1; }
           echo "::add-mask::${SRC_REPO#*/}"
 
       - name: Check out the private helper
         uses: actions/checkout@v4
         with:
-          repository: ${{ secrets.PRIVATE_REPO || secrets.DAY_TEET_HUI_SOURCE }}
+          repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: main
           persist-credentials: false
@@ -116,7 +122,8 @@ jobs:
       - name: The app's changes to the source
         shell: pwsh
         run: |
-          & node app/dist/main/runnerBuildCli.js prepare --variant $env:VARIANT --dir $env:SRC *> (Join-Path $env:RUNNER_TEMP 'prepare.txt')
+          New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
+          & node app/dist/main/runnerBuildCli.js prepare --variant $env:VARIANT --dir $env:SRC *> (Join-Path $env:RUNNER_TEMP 'kept-logs/prepare.txt')
           if ($LASTEXITCODE -ne 0) { throw 'The changes did not go in.' }
 
       - name: A dxc that takes HLSL 2021
@@ -142,7 +149,7 @@ jobs:
           Push-Location $env:SRC
           $env:CL = "$env:CL /source-charset:utf-8".Trim()
           if ($env:CPU_TARGET -ceq 'x86-64-v3') { $env:RUSTFLAGS = '-C target-cpu=x86-64-v3' } else { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
-          & cargo build --release --locked -p larp
+          & cargo build --release --locked -p larp 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/cargo.txt')
           $code = $LASTEXITCODE
           Pop-Location
           if ($code -ne 0) { throw "cargo stopped with code $code." }
@@ -211,3 +218,11 @@ jobs:
             gh api -X DELETE "repos/$SRC_REPO/releases/$id" > /dev/null
             echo "Deleted an older draft of $VARIANT." >> "$GITHUB_STEP_SUMMARY"
           done
+
+      - name: Keep the readable log privately
+        if: ${{ always() }}
+        uses: Ding-Ding-Projects/build-tester/.github/actions/keep-log@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          name: runner-build-${{ inputs.runner }}
+          folder: ${{ runner.temp }}/kept-logs
