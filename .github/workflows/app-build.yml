@@ -20,6 +20,11 @@ on:
         type: boolean
         required: false
         default: false
+      quick:
+        description: Quick build (the app only; no runner build or mod builds alongside, and no ready-built runner inside)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -50,8 +55,9 @@ jobs:
 
       # Every release run also builds the Vodka runner. It starts the separate Runner build workflow and does not wait for
       # it, so the app release is never held back by the runner build. A failure to start it is reported, not fatal.
+      # A quick build is the app only, so nothing is started alongside.
       - name: Start the Vodka runner build alongside
-        if: ${{ inputs.publish }}
+        if: ${{ inputs.publish && !inputs.quick }}
         shell: bash
         run: |
           if gh workflow run runner-build.yml -R "$GITHUB_REPOSITORY" --ref main -f runner=vodka >/dev/null 2>&1; then
@@ -62,7 +68,7 @@ jobs:
 
       # The mods with changed text are built the same way: their own workflow, never waited for.
       - name: Start the mod builds alongside
-        if: ${{ inputs.publish }}
+        if: ${{ inputs.publish && !inputs.quick }}
         shell: bash
         run: |
           if gh workflow run mod-build.yml -R "$GITHUB_REPOSITORY" --ref main -f mod=all >/dev/null 2>&1; then
@@ -142,13 +148,15 @@ jobs:
           HUI_SKIP_TESTS: 'true'
           # The installer carries the kept sources and the newest ready-built runner, so both must be there.
           HUI_REQUIRE_SOURCES: 'true'
+          # Quick: the build leaves the ready-built runner out. The kept sources still travel inside.
+          HUI_QUICK_BUILD: ${{ inputs.quick }}
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
           $source = & git rev-parse --verify HEAD
           if ($LASTEXITCODE -ne 0 -or $source -cne $env:HUI_SOURCE) { throw 'The pinned release source changed.' }
           & cmd /d /c "build-installer.bat --with-docs --skip-tests" *> (Join-Path $env:LOGS 'release.txt')
           if ($LASTEXITCODE -ne 0) { throw 'The release build stopped. The encrypted log says why.' }
-          'Published the release.' | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          $(if ($env:HUI_QUICK_BUILD -eq 'true') { 'Published the release (quick build: the app only).' } else { 'Published the release.' }) | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
       - name: Build a test prerelease because the tests are red, or publish is off
         id: test
@@ -156,6 +164,7 @@ jobs:
         shell: pwsh
         env:
           HUI_SKIP_TESTS: 'true'
+          HUI_QUICK_BUILD: ${{ inputs.quick }}
         run: |
           $log = Join-Path $env:LOGS 'test-build.txt'
           $out = Join-Path $env:RUNNER_TEMP 'app-out'
@@ -173,7 +182,7 @@ jobs:
           $source = (& git rev-parse --verify HEAD).Trim()
           $tag = "build-v$($r.Version)-run$($env:GITHUB_RUN_NUMBER)"
           $notes = "Test build, not a release. Installed copies never update to it. Source commit: $source."
-          & gh release create $tag @paths -R $env:SRC_REPO --target $source --title "Test build $($r.Version) (run $($env:GITHUB_RUN_NUMBER))" --notes $notes --prerelease *>> $log
+          & gh release create $tag @paths -R $env:SRC_REPO --target $source --title "Test build $($r.Version) (run $($env:GITHUB_RUN_NUMBER))$(if ($env:HUI_QUICK_BUILD -eq 'true') { ', quick' })" --notes $notes --prerelease *>> $log
           if ($LASTEXITCODE -ne 0) { throw 'The test prerelease could not be made.' }
           "Test prerelease $tag published with $($paths.Count) files." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
