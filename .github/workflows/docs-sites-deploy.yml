@@ -1,0 +1,140 @@
+# Docs sites deploy, run by hand on this public repository's free minutes. One run builds and deploys every private
+# documentation site listed in the secret DOCS_SITES, or just one of them. Which repositories, which Pages projects and
+# which sign-in address come only from that secret and are masked. Each site's own build output goes to /dev/null, so
+# no site text reaches the log. The order per site is fixed: empty Pages project, then the sign-in lock, then the
+# upload, then a check that signed-out visitors only ever get the sign-in. No artifact, cache or summary leaves the run.
+#
+# DOCS_SITES is a JSON array, one entry per site:
+#   [{"repo": "owner/name", "build": "path/to/build-script.mjs", "project": "pages-project-name",
+#     "email": "the one allowed sign-in address"}]
+# The build script is run with --gate access --out <folder> and must write index.html there.
+name: Docs sites deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Site number to deploy (1 is the first in the list), or 0 for every site
+        type: number
+        default: 0
+      mode:
+        description: preflight checks only, or deploy
+        type: choice
+        options: [deploy, preflight]
+        default: deploy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-sites-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build, lock and deploy each site
+        env:
+          SITES: ${{ secrets.DOCS_SITES }}
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.HUIFLARE_DAY_TEET_HUI }}
+          ONLY: ${{ inputs.site }}
+          MODE: ${{ inputs.mode }}
+          WRANGLER_SEND_METRICS: 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || { echo "No Cloudflare API token secret is available."; exit 1; }
+          [ -n "$ORG_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
+          [ -n "$SITES" ] || { echo "Secret DOCS_SITES is missing."; exit 1; }
+          jq -e 'type == "array" and length > 0' <<<"$SITES" > /dev/null 2>&1 || { echo "Secret DOCS_SITES must be a JSON array with at least one entry."; exit 1; }
+          total=$(jq length <<<"$SITES")
+          [[ "$ONLY" =~ ^[0-9]+$ ]] && [ "$ONLY" -le "$total" ] || { echo "Site number must be 0 to $total."; exit 1; }
+          # Mask every value before anything else can print it.
+          for i in $(seq 0 $((total - 1))); do
+            for k in repo build project email; do
+              v=$(jq -r --argjson i "$i" --arg k "$k" '.[$i][$k] // ""' <<<"$SITES")
+              [ -n "$v" ] && echo "::add-mask::$v"
+              [ "$k" = repo ] && [ -n "$v" ] && echo "::add-mask::${v#*/}"
+            done
+          done
+          api() {
+            local method=$1 path=$2 body=${3:-}
+            printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" |
+              curl -q --config - --silent --show-error --max-time 30 -X "$method" -H 'Content-Type: application/json' ${body:+--data "$body"} "https://api.cloudflare.com/client/v4/$path"
+          }
+          why() { jq -r '[.errors[]?.code] | "Cloudflare error codes: \(.)"' <<<"$1" 2>/dev/null || echo "Cloudflare gave no readable answer."; }
+          signed_out() { curl -q --silent --max-time 20 --output /dev/null --write-out '%{http_code} %{redirect_url}' "https://$HOST$1" || true; }
+          account=$(api GET 'accounts?per_page=50' | jq -er '[.result[].id | select(test("^[a-f0-9]{32}$"))] | if length == 1 then .[0] else empty end') || { echo "Expected the token to reach exactly one account."; exit 1; }
+          echo "::add-mask::$account"
+          auth=$(printf 'x-access-token:%s' "$ORG_TOKEN" | base64 -w0); echo "::add-mask::$auth"
+          failed=0
+          for i in $(seq 1 "$total"); do
+            [ "$ONLY" = 0 ] || [ "$ONLY" = "$i" ] || continue
+            name="Site $i of $total"
+            entry=$(jq -c --argjson i "$((i - 1))" '.[$i]' <<<"$SITES")
+            REPO=$(jq -er '.repo | select(test("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$"))' <<<"$entry" 2>/dev/null) || { echo "$name: repo must be owner/name."; failed=1; continue; }
+            BUILD=$(jq -er '.build | select(test("^[A-Za-z0-9._/-]+\\.m?js$")) | select(test("\\.\\.") | not)' <<<"$entry" 2>/dev/null) || { echo "$name: build must be a script path inside the repository."; failed=1; continue; }
+            PROJECT=$(jq -er '.project | select(test("^[a-z0-9-]{1,58}$"))' <<<"$entry" 2>/dev/null) || { echo "$name: project must be a Pages project name."; failed=1; continue; }
+            EMAIL=$(jq -er '.email | select(test("^[^[:space:]@]+@[^[:space:]@]+$"))' <<<"$entry" 2>/dev/null) || { echo "$name: email must be one address."; failed=1; continue; }
+            (
+              set -euo pipefail
+              rm -rf src out
+              git -c http.extraHeader="Authorization: basic $auth" clone -q --depth 1 "https://github.com/$REPO.git" src > /dev/null 2>&1 || { echo "$name: the source could not be read with ORG_TOKEN."; exit 1; }
+              [ -f "src/$BUILD" ] || { echo "$name: the source has no docs site build."; exit 1; }
+              ( cd src && npm ci --ignore-scripts > /dev/null 2>&1 || true )
+              node "src/$BUILD" --gate access --out "$PWD/out" > /dev/null 2>&1 || { echo "$name: the site build failed. Run the build on a PC to see why."; exit 1; }
+              test -f out/index.html || { echo "$name: the build made no index page."; exit 1; }
+              echo "$name: built $(find out -type f | wc -l) files."
+              project=$(api GET "accounts/$account/pages/projects/$PROJECT")
+              if [ "$MODE" = preflight ]; then
+                jq -e .success <<<"$project" > /dev/null && echo "$name: preflight passed, the Pages project exists." || echo "$name: preflight passed, the Pages project will be made on deploy."
+                exit 0
+              fi
+              if ! jq -e .success <<<"$project" > /dev/null; then
+                project=$(api POST "accounts/$account/pages/projects" "$(jq -nc --arg n "$PROJECT" '{name:$n,production_branch:"main"}')")
+                jq -e .success <<<"$project" > /dev/null || { echo "$name: the Pages project could not be made."; why "$project"; exit 1; }
+                echo "$name: made the empty Pages project."
+              fi
+              HOST=$(jq -er '.result.subdomain | select(test("^[a-z0-9.-]+$"))' <<<"$project") || { echo "$name: the project address could not be read."; exit 1; }
+              echo "::add-mask::$HOST"
+              apps=$(api GET "accounts/$account/access/apps?per_page=100"); jq -e .success <<<"$apps" > /dev/null || { echo "$name: Access applications could not be read."; why "$apps"; exit 1; }
+              for domain in "$HOST" "*.$HOST"; do
+                count=$(jq --arg d "$domain" '[.result[] | select(.domain == $d and .type == "self_hosted")] | length' <<<"$apps")
+                if [ "$count" = 0 ]; then
+                  made=$(api POST "accounts/$account/access/apps" "$(jq -nc --arg d "$domain" --arg e "$EMAIL" '{name:"Private docs",domain:$d,type:"self_hosted",session_duration:"24h",app_launcher_visible:false,policies:[{name:"Owner",decision:"allow",include:[{email:{email:$e}}]}]}')")
+                  jq -e .success <<<"$made" > /dev/null || { echo "$name: the sign-in lock could not be made."; why "$made"; exit 1; }
+                elif [ "$count" != 1 ]; then echo "$name: expected one Access application for each address."; exit 1; fi
+              done
+              apps=$(api GET "accounts/$account/access/apps?per_page=100")
+              for domain in "$HOST" "*.$HOST"; do
+                app=$(jq -er --arg d "$domain" '[.result[] | select(.domain == $d and .type == "self_hosted") | .id] | if length == 1 then .[0] else empty end' <<<"$apps") || { echo "$name: the sign-in lock is missing."; exit 1; }
+                api GET "accounts/$account/access/apps/$app/policies" | jq -e --arg e "$EMAIL" '.success and ([.result[] | select(.decision == "allow")] | length) >= 1 and all(.result[]; .decision != "allow" or ([.include[]? | .email.email? ] | all(. == $e)))' > /dev/null || { echo "$name: the sign-in lock lets in more than the one address."; exit 1; }
+              done
+              locked=
+              for _ in $(seq 1 20); do
+                if [[ "$(signed_out /)" =~ ^30[2378]\ https://[^/]+\.cloudflareaccess\.com/ ]]; then locked=1; break; fi
+                sleep 6
+              done
+              [ -n "$locked" ] || { echo "$name: signed-out visitors are not sent to the sign-in yet, so nothing was uploaded."; exit 1; }
+              CLOUDFLARE_ACCOUNT_ID=$account npx --yes wrangler@4 pages deploy out --project-name "$PROJECT" --branch main --commit-hash "$(git -C src rev-parse HEAD)" --commit-dirty=true > /tmp/deploy.log 2>&1 || { echo "$name: the upload failed."; exit 1; }
+              sleep 10
+              for path in / /index.html /app.js; do
+                [[ "$(signed_out "$path")" =~ ^30[2378]\ https://[^/]+\.cloudflareaccess\.com/ ]] || { echo "$name: a signed-out visitor was not sent to the sign-in."; exit 1; }
+              done
+              echo "$name: deployed, and every checked path asks for the sign-in."
+            ) || failed=1
+            rm -rf src out /tmp/deploy.log
+          done
+          [ "$failed" = 0 ] || { echo "At least one site did not deploy."; exit 1; }
+
+      - name: Clean up
+        if: always()
+        run: rm -rf src out /tmp/deploy.log
