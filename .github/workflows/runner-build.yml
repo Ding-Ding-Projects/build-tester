@@ -22,12 +22,17 @@ on:
         type: choice
         options: [x86-64-v3, baseline]
         default: x86-64-v3
+      ref:
+        description: "main builds and publishes; any other branch of the private source is only checked and tested"
+        type: string
+        required: false
+        default: main
 
 permissions:
   contents: read
 
 concurrency:
-  group: runner-build-${{ inputs.runner }}
+  group: runner-build-${{ inputs.runner }}-${{ inputs.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -64,7 +69,7 @@ jobs:
         with:
           repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
-          ref: main
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@v4
@@ -143,7 +148,16 @@ jobs:
           if (-not $found) { throw 'No dxc on this runner takes HLSL 2021.' }
           "DXC=$found" >> $env:GITHUB_ENV
 
+      - name: Check and test a branch
+        if: ${{ inputs.ref != 'main' }}
+        shell: pwsh
+        run: |
+          $env:CL = "$env:CL /source-charset:utf-8".Trim()
+          & node app/dist/main/runnerBuildCli.js try --dir $env:SRC --logs (Join-Path $env:RUNNER_TEMP 'kept-logs')
+          if ($LASTEXITCODE -ne 0) { throw 'The branch did not pass. The log is with the private logs.' }
+
       - name: cargo build --release --locked -p larp
+        if: ${{ inputs.ref == 'main' }}
         shell: pwsh
         run: |
           Push-Location $env:SRC
@@ -155,6 +169,7 @@ jobs:
           if ($code -ne 0) { throw "cargo stopped with code $code." }
 
       - name: Shader pack, stamp, zip and manifest
+        if: ${{ inputs.ref == 'main' }}
         id: package
         shell: pwsh
         env:
@@ -172,6 +187,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The package was not made.' }
 
       - name: Encrypt the zip
+        if: ${{ inputs.ref == 'main' }}
         id: seal
         shell: pwsh
         env:
@@ -184,6 +200,7 @@ jobs:
           "sealed=$($env:ZIP).enc" >> $env:GITHUB_OUTPUT
 
       - name: Publish the hidden draft to the private repository
+        if: ${{ inputs.ref == 'main' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
@@ -207,6 +224,7 @@ jobs:
           echo "Published the encrypted hidden draft $TAG." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the newest five drafts of this runner
+        if: ${{ inputs.ref == 'main' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
