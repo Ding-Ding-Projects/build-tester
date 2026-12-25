@@ -42,6 +42,14 @@ jobs:
       group: tests-${{ needs.key.outputs.group }}
       cancel-in-progress: false
     steps:
+      # Branch names can say things about the private source, and later steps print the ref. Masked from here on.
+      - name: Keep the ref out of the log
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH")
+          if [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{7,99}$ && ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then echo "::add-mask::$ref"; fi
+
       - name: Private settings
         id: where
         uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
@@ -115,6 +123,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # Before the log is kept, so a red run is stored as red and not as a success.
+      - name: Result
+        shell: bash
+        env:
+          CODE: ${{ steps.run.outputs.code }}
+        run: '[ "$CODE" = "0" ]'
+
       - name: Keep the readable log privately
         if: ${{ always() }}
         uses: Ding-Ding-Projects/build-tester/.github/actions/keep-log@main
@@ -122,9 +137,3 @@ jobs:
           token: ${{ secrets.ORG_TOKEN }}
           name: tests
           folder: ${{ runner.temp }}/kept-logs
-
-      - name: Result
-        shell: bash
-        env:
-          CODE: ${{ steps.run.outputs.code }}
-        run: '[ "$CODE" = "0" ]'
