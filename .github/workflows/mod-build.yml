@@ -73,12 +73,11 @@ jobs:
           echo "::add-mask::${SRC_REPO#*/}"
 
       - name: Check out the private helper
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: main
-          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:

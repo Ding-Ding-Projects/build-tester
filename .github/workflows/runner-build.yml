@@ -37,15 +37,30 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: runner-build-${{ inputs.runner }}-${{ inputs.ref }}
-  cancel-in-progress: false
-
+# Only runs of the same runner and ref wait for each other. The group holds a hash of them, not the ref, because GitHub
+# shows group names on the run page. That takes a small job first, which reads the inputs from the event file.
 jobs:
-  build:
+  key:
     if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      group: ${{ steps.hash.outputs.group }}
+    steps:
+      - id: hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          hash=$(jq -j '(.inputs.runner // "vodka") + " " + (.inputs.ref // "main")' "$GITHUB_EVENT_PATH" | sha256sum)
+          echo "group=${hash%% *}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: key
     runs-on: windows-latest
     timeout-minutes: 150
+    concurrency:
+      group: runner-build-${{ needs.key.outputs.group }}
+      cancel-in-progress: false
     env:
       VARIANT: ${{ inputs.runner }}
       SOURCE: ${{ inputs.source }}
@@ -75,12 +90,11 @@ jobs:
           echo "::add-mask::${SRC_REPO#*/}"
 
       - name: Check out the private helper
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+          ref-input: ref
 
       - uses: actions/setup-node@v4
         with:
@@ -105,8 +119,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $line = & node app/dist/main/vodkaDerMachine.js source --variant $env:VARIANT --source $env:SOURCE --dir $env:SRC
+          $tool = (Get-ChildItem app/dist/main -Filter 'vodkaD*Machine.js').FullName
+          $line = & node $tool source --variant $env:VARIANT --source $env:SOURCE --dir $env:SRC
           if ($LASTEXITCODE -ne 0) { throw 'The runner source could not be fetched.' }
+          # A kept copy of the source has a made-up address that is private: mask it, and leave it out of the line.
+          foreach ($u in (Get-Content -LiteralPath $env:GITHUB_OUTPUT)) { if ($u -match '^url=(https?://[^/]*\.invalid/.*)$') { Write-Host "::add-mask::$($Matches[1])" } }
+          $line = "$line" -replace 'https?://[^/\s]*\.invalid/[^\s,]*', 'the kept copy'
           "helper=$((& git rev-parse HEAD).Trim())" >> $env:GITHUB_OUTPUT
           $line | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 

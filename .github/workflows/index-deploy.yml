@@ -34,12 +34,11 @@ jobs:
           [[ "$EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || { echo "Secret INDEX_ACCESS_EMAIL must be one address."; exit 1; }
           [[ "$SOURCE" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret INDEX_SOURCE must be owner/name."; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ secrets.INDEX_SOURCE }}
           token: ${{ secrets.ORG_TOKEN }}
           path: src
-          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:

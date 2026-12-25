@@ -39,12 +39,11 @@ jobs:
           [[ "$SOURCE" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Secret PRIVATE_REPO must be owner/name."; exit 1; }
           echo "::add-mask::${SOURCE#*/}"
 
-      - uses: actions/checkout@v4
+      - uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ secrets.PRIVATE_REPO }}
           token: ${{ secrets.ORG_TOKEN }}
           path: src
-          persist-credentials: false
 
       - name: Read the target and verify Access
         env:

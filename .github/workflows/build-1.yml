@@ -11,7 +11,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: build-1-${{ inputs.ref }}
+  # Never the ref itself: GitHub shows group names on the run page.
+  group: build-1-${{ inputs.ref == 'main' && 'main' || 'other' }}
   cancel-in-progress: false
 jobs:
   j1:
@@ -39,18 +40,16 @@ jobs:
           echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ secrets.BUILD_SOURCE }}
           token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+          ref-input: ref
       - name: Pin the source
         shell: bash
-        env:
-          EPB_INPUT_REF: ${{ inputs.ref }}
         run: |-
           set -euo pipefail
+          EPB_INPUT_REF=$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH" | tr -d '\r')
           echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           ref="$EPB_INPUT_REF"
           if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi
@@ -93,18 +92,16 @@ jobs:
           echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ secrets.BUILD_SOURCE }}
           token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+          ref-input: ref
       - name: Pin the source
         shell: bash
-        env:
-          EPB_INPUT_REF: ${{ inputs.ref }}
         run: |-
           set -euo pipefail
+          EPB_INPUT_REF=$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH" | tr -d '\r')
           echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           ref="$EPB_INPUT_REF"
           if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi
@@ -158,18 +155,16 @@ jobs:
           echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ secrets.BUILD_SOURCE }}
           token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+          ref-input: ref
       - name: Pin the source
         shell: bash
-        env:
-          EPB_INPUT_REF: ${{ inputs.ref }}
         run: |-
           set -euo pipefail
+          EPB_INPUT_REF=$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH" | tr -d '\r')
           echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           ref="$EPB_INPUT_REF"
           if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi
@@ -215,18 +210,16 @@ jobs:
           echo "EPB_OUT=$RUNNER_TEMP/epb-out" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/epb-logs" "$RUNNER_TEMP/epb-out"
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ secrets.BUILD_SOURCE }}
           token: ${{ secrets.BUILD_SOURCE_TOKEN || secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+          ref-input: ref
       - name: Pin the source
         shell: bash
-        env:
-          EPB_INPUT_REF: ${{ inputs.ref }}
         run: |-
           set -euo pipefail
+          EPB_INPUT_REF=$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH" | tr -d '\r')
           echo "EPB_SRC_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           ref="$EPB_INPUT_REF"
           if git show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "EPB_SRC_REF=refs/heads/$ref" >> "$GITHUB_ENV"; else echo "EPB_SRC_REF=$ref" >> "$GITHUB_ENV"; fi

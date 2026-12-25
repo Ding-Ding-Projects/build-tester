@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           ref=$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH")
-          if [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{7,99}$ && ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then echo "::add-mask::$ref"; fi
+          if [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{1,99}$ && "$ref" != main && ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then echo "::add-mask::$ref"; fi
 
       - name: Private settings
         id: where
@@ -62,9 +62,9 @@ jobs:
         env:
           ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
-          REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
+          REF=$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH")
           missing=()
           [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || missing+=(INDEX_SOURCE)
           [ -n "$ORG_TOKEN" ] || missing+=(ORG_TOKEN)
@@ -73,13 +73,12 @@ jobs:
           [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$REF" != *..* ]] || { echo "The ref input is not a safe name." >&2; exit 1; }
 
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
+          ref-input: ref
           path: src
-          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:

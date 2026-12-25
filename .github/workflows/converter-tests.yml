@@ -35,7 +35,6 @@ concurrency:
 
 env:
   SECRET_SOURCE: ${{ secrets.CONVERTER_REPO }}
-  REF: ${{ inputs.ref }}
 
 jobs:
   unit:
@@ -54,6 +53,9 @@ jobs:
           # Read the input from the event file so its value is never printed before it is masked.
           src="$(jq -r '.inputs.source // ""' "$GITHUB_EVENT_PATH")"
           src="${src:-$SECRET_SOURCE}"
+          # The ref is read the same way and masked, so no later line can repeat it.
+          REF="$(jq -r '.inputs.ref // "main"' "$GITHUB_EVENT_PATH")"
+          if [[ "$REF" != main && ! "$REF" =~ ^[0-9a-f]{40}$ && "$REF" =~ ^[A-Za-z0-9._/-]{2,100}$ ]]; then echo "::add-mask::$REF"; fi
           echo "::add-mask::$src"
           echo "::add-mask::${src#*/}"
           [[ "$src" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "Give the source input or set the CONVERTER_REPO secret (owner/name)."; exit 1; }
@@ -61,12 +63,11 @@ jobs:
           [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$REF" != *..* ]] || { echo "The ref input is not a safe name."; exit 1; }
           echo "src=$src" >> "$GITHUB_ENV"
       - &checkout
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ env.src }}
           token: ${{ secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
+          ref-input: ref
       - &node
         uses: actions/setup-node@v4
         with:

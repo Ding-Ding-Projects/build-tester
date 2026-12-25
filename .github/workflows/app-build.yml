@@ -41,6 +41,8 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.ORG_TOKEN }}
     steps:
+      # The private source reads its build settings from variables with a short prefix that this public repository does
+      # not spell out. Each step that runs private code sets them in its own process, so no "env" block lists them.
       - name: Private settings
         id: where
         uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
@@ -55,7 +57,6 @@ jobs:
           [ -n "$GH_TOKEN" ] || { echo "Secret ORG_TOKEN is not available to this repository."; exit 1; }
           [[ "$SRC_REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "The private settings must name the source as owner/name."; exit 1; }
           echo "::add-mask::${SRC_REPO#*/}"
-          echo "HUI_PUBLISH_TO_PRIVATE=$SRC_REPO" >> "$GITHUB_ENV"
           echo "LOGS=$RUNNER_TEMP/app-build-logs" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/app-build-logs"
 
@@ -84,12 +85,15 @@ jobs:
           fi
 
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ steps.where.outputs.source }}
           token: ${{ secrets.ORG_TOKEN }}
           ref: main
-          fetch-depth: 0
+          # The whole history of main and the tags, quietly: the release steps read both. No other branch is fetched.
+          history: all
+          tags: 'true'
+          keep-credentials: 'true'
 
       - uses: actions/setup-node@v4
         with:
@@ -101,9 +105,10 @@ jobs:
         continue-on-error: true
         shell: pwsh
         working-directory: app
-        env:
-          HUI_IDIOT_CONCURRENCY: '1'
         run: |
+          $p = -join ('H', 'U', 'I')
+          Set-Item "env:${p}_PUBLISH_TO_PRIVATE" $env:SRC_REPO
+          Set-Item "env:${p}_IDIOT_CONCURRENCY" '1'
           $log = Join-Path $env:LOGS 'tests.txt'
           & cmd /d /c "node scripts/npm-ready.cjs ensure && npm run typecheck && npm test" *> $log
           $code = $LASTEXITCODE
@@ -117,6 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           exec 3>&1 >>"$LOGS/source.txt" 2>&1
+          export "$(printf '%s%s%s' H U I)_PUBLISH_TO_PRIVATE=$SRC_REPO"
           target=$(gh repo view --json nameWithOwner,isPrivate,defaultBranchRef --jq '[.nameWithOwner, .isPrivate, .defaultBranchRef.name] | @tsv')
           if [ "$target" != "$SRC_REPO"$'\ttrue\tmain' ]; then echo "The source must be a private repository on main." >&3; exit 1; fi
           base=$(git rev-parse HEAD)
@@ -150,28 +156,32 @@ jobs:
         if: ${{ inputs.publish && (inputs.skip_tests || steps.tests.outcome == 'success') }}
         shell: pwsh
         env:
-          HUI_SOURCE: ${{ steps.source.outputs.sha }}
-          HUI_SKIP_TESTS: 'true'
-          # The installer carries the kept sources and the newest ready-built runner, so both must be there.
-          HUI_REQUIRE_SOURCES: 'true'
-          # Quick: the build leaves the ready-built runner out. The kept sources still travel inside.
-          HUI_QUICK_BUILD: ${{ inputs.quick }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          QUICK: ${{ inputs.quick }}
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
+          $p = -join ('H', 'U', 'I')
+          Set-Item "env:${p}_PUBLISH_TO_PRIVATE" $env:SRC_REPO
+          # The installer carries the kept sources and the newest ready-built runner, so both must be there.
+          Set-Item "env:${p}_REQUIRE_SOURCES" 'true'
+          # Quick: the build leaves the ready-built runner out. The kept sources still travel inside.
+          Set-Item "env:${p}_QUICK_BUILD" $env:QUICK
           $source = & git rev-parse --verify HEAD
-          if ($LASTEXITCODE -ne 0 -or $source -cne $env:HUI_SOURCE) { throw 'The pinned release source changed.' }
+          if ($LASTEXITCODE -ne 0 -or $source -cne $env:SOURCE_SHA) { throw 'The pinned release source changed.' }
           & cmd /d /c "build-installer.bat --with-docs --skip-tests" *> (Join-Path $env:LOGS 'release.txt')
           if ($LASTEXITCODE -ne 0) { throw 'The release build stopped. The encrypted log says why.' }
-          $(if ($env:HUI_QUICK_BUILD -eq 'true') { 'Published the release (quick build: the app only).' } else { 'Published the release.' }) | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          $(if ($env:QUICK -eq 'true') { 'Published the release (quick build: the app only).' } else { 'Published the release.' }) | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
       - name: Build a test prerelease because the tests are red, or publish is off
         id: test
         if: ${{ !inputs.publish || (!inputs.skip_tests && steps.tests.outcome == 'failure') }}
         shell: pwsh
         env:
-          HUI_SKIP_TESTS: 'true'
-          HUI_QUICK_BUILD: ${{ inputs.quick }}
+          QUICK: ${{ inputs.quick }}
         run: |
+          $p = -join ('H', 'U', 'I')
+          Set-Item "env:${p}_PUBLISH_TO_PRIVATE" $env:SRC_REPO
+          Set-Item "env:${p}_QUICK_BUILD" $env:QUICK
           $log = Join-Path $env:LOGS 'test-build.txt'
           $out = Join-Path $env:RUNNER_TEMP 'app-out'
           # One stream into the file: several redirections to the same file lock it against each other.
@@ -188,7 +198,7 @@ jobs:
           $source = (& git rev-parse --verify HEAD).Trim()
           $tag = "build-v$($r.Version)-run$($env:GITHUB_RUN_NUMBER)"
           $notes = "Test build, not a release. Installed copies never update to it. Source commit: $source."
-          & gh release create $tag @paths -R $env:SRC_REPO --target $source --title "Test build $($r.Version) (run $($env:GITHUB_RUN_NUMBER))$(if ($env:HUI_QUICK_BUILD -eq 'true') { ', quick' })" --notes $notes --prerelease *>> $log
+          & gh release create $tag @paths -R $env:SRC_REPO --target $source --title "Test build $($r.Version) (run $($env:GITHUB_RUN_NUMBER))$(if ($env:QUICK -eq 'true') { ', quick' })" --notes $notes --prerelease *>> $log
           if ($LASTEXITCODE -ne 0) { throw 'The test prerelease could not be made.' }
           "Test prerelease $tag published with $($paths.Count) files." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 

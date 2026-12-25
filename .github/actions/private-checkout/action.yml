@@ -1,0 +1,87 @@
+# Checks out a private repository without putting anything about it in this public log. Git runs quietly and its
+# output is thrown away, so no branch or tag name is listed; a failure says only which step stopped and its exit code.
+# The ref is masked before anything else. A ref that the person running the workflow typed is read from the event file
+# (name the input in "ref-input"), so it never shows in a "with" or "env" block either. Used instead of
+# actions/checkout for every private source, because that prints the ref and each branch it fetches.
+name: Private checkout
+description: Quietly check out a private repository
+inputs:
+  repository: { description: owner/name of the repository, required: true }
+  token: { description: A token that can read it, required: true }
+  ref: { description: "A fixed branch, tag or commit (empty = the default branch)", required: false, default: "" }
+  ref-input: { description: The workflow input that holds the branch or tag or commit (used instead of ref), required: false, default: "" }
+  path: { description: Folder under the workspace, required: false, default: "." }
+  history: { description: "one (only the checked out commit) or all", required: false, default: one }
+  tags: { description: "true also fetches the tags", required: false, default: "false" }
+  keep-credentials: { description: "true leaves the token in the checkout for later git commands", required: false, default: "false" }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        REPOSITORY: ${{ inputs.repository }}
+        FIXED_REF: ${{ inputs.ref }}
+        REF_INPUT: ${{ inputs.ref-input }}
+        FOLDER: ${{ inputs.path }}
+        HISTORY: ${{ inputs.history }}
+        TAGS: ${{ inputs.tags }}
+        KEEP: ${{ inputs.keep-credentials }}
+      run: |
+        set -uo pipefail
+        stop() { echo "The source checkout stopped at: $1 (exit code $2)."; exit 1; }
+        quiet() { local what=$1; shift; "$@" > /dev/null 2>&1 || stop "$what" $?; }
+        hide() {
+          local v=$1
+          [[ "$v" != main && ! "$v" =~ ^[0-9a-f]{40}$ && ${#v} -ge 2 ]] || return 0
+          v=${v//%/%25}; v=${v//$'\r'/%0D}; v=${v//$'\n'/%0A}
+          echo "::add-mask::$v"
+        }
+        ref=$FIXED_REF
+        if [ -n "$REF_INPUT" ]; then ref=$(jq -r --arg n "$REF_INPUT" '.inputs[$n] // ""' "$GITHUB_EVENT_PATH" | tr -d '\r'); fi
+        hide "$ref"
+        kind=
+        case "$ref" in
+          refs/heads/*) kind=branch; ref=${ref#refs/heads/}; hide "$ref" ;;
+          refs/tags/*) kind=tag; ref=${ref#refs/tags/}; hide "$ref" ;;
+        esac
+        [[ "$REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || stop "the repository name" 1
+        if [ -n "$ref" ]; then
+          [[ "$ref" != -* ]] && git check-ref-format --allow-onelevel "$ref" > /dev/null 2>&1 || stop "the ref name" 1
+        fi
+        auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\r\n')
+        echo "::add-mask::$auth"
+        export GIT_TERMINAL_PROMPT=0
+        mkdir -p "$GITHUB_WORKSPACE/$FOLDER" && cd "$GITHUB_WORKSPACE/$FOLDER" || stop "the folder" 1
+        quiet "git init" git init -q
+        quiet "the address" git remote add origin "https://github.com/$REPOSITORY"
+        quiet "git setup" git config --local gc.auto 0
+        quiet "the sign-in" git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+        if [ -z "$ref" ]; then
+          ref=$(git ls-remote --symref origin HEAD 2> /dev/null | tr -d '\r' | awk '$1 == "ref:" { sub("^refs/heads/", "", $2); print $2; exit }')
+          [ -n "$ref" ] || stop "the default branch" 1
+          kind=branch
+          hide "$ref"
+        fi
+        fetch=(git fetch -q --no-recurse-submodules)
+        [ "$HISTORY" = all ] || fetch+=(--depth=1)
+        if [ "$TAGS" = true ]; then fetch+=(--tags); else fetch+=(--no-tags); fi
+        if [ -z "$kind" ]; then
+          if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then kind=commit
+          elif git ls-remote --exit-code origin "refs/heads/$ref" > /dev/null 2>&1; then kind=branch
+          else kind=tag
+          fi
+        fi
+        case "$kind" in
+          commit)
+            quiet "the fetch" "${fetch[@]}" origin "$ref"
+            quiet "the checkout" git checkout -q --force --detach "$ref" ;;
+          branch)
+            quiet "the fetch" "${fetch[@]}" origin "+refs/heads/$ref:refs/remotes/origin/$ref"
+            quiet "the checkout" git checkout -q --force -B "$ref" "refs/remotes/origin/$ref" ;;
+          tag)
+            quiet "the fetch" "${fetch[@]}" origin "+refs/tags/$ref:refs/tags/$ref"
+            quiet "the checkout" git checkout -q --force --detach "refs/tags/$ref" ;;
+        esac
+        if [ "$KEEP" != true ]; then quiet "removing the sign-in" git config --local --unset-all http.https://github.com/.extraheader; fi
+        echo "Source checked out."

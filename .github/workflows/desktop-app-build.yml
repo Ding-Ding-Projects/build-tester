@@ -55,16 +55,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/desktop-build-logs"
 
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
           repository: ${{ secrets.DESKTOP_APP_SOURCE }}
           token: ${{ secrets.ORG_TOKEN }}
-          ref: ${{ inputs.ref }}
-          # One commit plus the version tags (the release step reads them). Never fetch-depth 0: that lists every
-          # branch name of the private source in this public log.
-          fetch-depth: 1
-          fetch-tags: true
-          persist-credentials: false
+          ref-input: ref
+          # One commit plus the version tags (the release step reads them).
+          tags: 'true'
 
       - name: Set up .NET from the source's global.json
         uses: actions/setup-dotnet@v4
