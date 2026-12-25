@@ -1,0 +1,137 @@
+# Add-on build, run by hand on this public repository's free minutes: compiles one native add-on from one commit of the
+# private source with that source's own build script. Which source, which script and which file come from the private
+# settings at run time, so none of them is named here. The compiler's output, the built file and a report about it go to
+# the private index repository only. The log shows fixed step lines. Nothing built is uploaded here.
+name: Add-on build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Full commit SHA of the source to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: addon-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
+      - name: Check the settings and the input
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=$(jq -r '.inputs.ref // ""' "$GITHUB_EVENT_PATH" | tr -d '\r')
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "The ref input must be a full commit SHA."; exit 1; }
+          path='^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
+          [[ "${SET_ADDON_SCRIPT:-}" =~ $path ]] || { echo "The private settings name no build script."; exit 1; }
+          [[ "${SET_ADDON_OUTPUT:-}" =~ $path ]] || { echo "The private settings name no output file."; exit 1; }
+          name=${SET_ADDON_OUTPUT##*/}
+          echo "::add-mask::$name"
+          echo "::add-mask::${name%.*}"
+
+      - name: Check out the source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          ref-input: ref
+          path: src
+
+      - name: Build (output kept out of the log)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logs = Join-Path $env:RUNNER_TEMP 'kept-logs'
+          $out = Join-Path $env:RUNNER_TEMP 'addon-out'
+          New-Item -ItemType Directory -Force $logs, $out | Out-Null
+          $script = Join-Path $env:GITHUB_WORKSPACE "src/$env:SET_ADDON_SCRIPT"
+          $built = Join-Path $env:GITHUB_WORKSPACE "src/$env:SET_ADDON_OUTPUT"
+          if (-not (Test-Path -LiteralPath $script)) { throw 'This commit has no build script.' }
+          # The file the source already carries is set aside to compare with, so it cannot pass for a new build.
+          $before = Join-Path $out 'before.bin'
+          if (Test-Path -LiteralPath $built) { Move-Item -LiteralPath $built $before }
+          $run = Start-Process pwsh -ArgumentList '-NoProfile', '-NonInteractive', '-File', "`"$script`"" -NoNewWindow -Wait -PassThru `
+            -RedirectStandardOutput (Join-Path $logs 'build.txt') -RedirectStandardError (Join-Path $logs 'build-errors.txt')
+          if ($run.ExitCode -ne 0) { throw 'The build stopped. The private log says why.' }
+          if (-not (Test-Path -LiteralPath $built)) { throw 'The build made no file. The private log says more.' }
+          Copy-Item -LiteralPath $built (Join-Path $out (Split-Path -Leaf $built))
+          'Built.'
+
+      - name: Report on the file (kept out of the log)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'addon-out'
+          $report = Join-Path $env:RUNNER_TEMP 'kept-logs/report.txt'
+          $built = Join-Path $out (Split-Path -Leaf $env:SET_ADDON_OUTPUT)
+          $before = Join-Path $out 'before.bin'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          function Get-Words($file) {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            $found = [Collections.Generic.HashSet[string]]::new()
+            foreach ($text in [Text.Encoding]::Latin1.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes)) {
+              foreach ($hit in [regex]::Matches($text, '[\x20-\x7e]{5,}')) { [void]$found.Add($hit.Value) }
+            }
+            , $found
+          }
+          $lines = [Collections.Generic.List[string]]::new()
+          $lines.Add("source commit: $(git -C src rev-parse HEAD)")
+          $files = [Collections.Generic.List[object]]::new()
+          $files.Add(@('built', $built))
+          if (Test-Path -LiteralPath $before) { $files.Add(@('carried', $before)) }
+          foreach ($pair in $files) {
+            $lines.Add("== $($pair[0]) file")
+            $lines.Add("size: $((Get-Item -LiteralPath $pair[1]).Length)")
+            $lines.Add("sha256: $((Get-FileHash -LiteralPath $pair[1]).Hash.ToLower())")
+            if ($dumpbin) { & $dumpbin /nologo /headers /exports /dependents /imports $pair[1] 2>&1 | ForEach-Object { $lines.Add("$_") } }
+          }
+          if (Test-Path -LiteralPath $before) {
+            $new = Get-Words $built
+            $old = Get-Words $before
+            $lines.Add('== text only in the built file')
+            $new | Where-Object { -not $old.Contains($_) } | Sort-Object | ForEach-Object { $lines.Add($_) }
+            $lines.Add('== text only in the carried file')
+            $old | Where-Object { -not $new.Contains($_) } | Sort-Object | ForEach-Object { $lines.Add($_) }
+          }
+          $lines | Set-Content -LiteralPath $report -Encoding utf8
+          'Report written.'
+
+      - name: Publish the file to the private index repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ "$(gh repo view "$LOG_REPO" --json visibility --jq .visibility 2>/dev/null)" = PRIVATE ] || { echo "The index repository is not private, so nothing was published."; exit 1; }
+          file="$RUNNER_TEMP/addon-out/${SET_ADDON_OUTPUT##*/}"
+          tag="addon-build-run$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          sha=$(git -C src rev-parse HEAD)
+          sum=$(sha256sum "$file"); sum=${sum%% *}
+          notes=$(printf '%s\n' "- For: $SRC_REPO" "- Source commit: $sha" "- SHA-256: $sum" "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          gh release create "$tag" "$file" "$RUNNER_TEMP/kept-logs/report.txt" -R "$LOG_REPO" --latest=false --title "Add-on build (run $GITHUB_RUN_NUMBER)" --notes "$notes" > /dev/null 2>&1 || { echo "The file could not be published privately."; exit 1; }
+          echo "Published the built file privately."
+
+      - name: Keep the readable log privately
+        if: ${{ always() }}
+        uses: Ding-Ding-Projects/build-tester/.github/actions/keep-log@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          name: addon-build
+          folder: ${{ runner.temp }}/kept-logs
