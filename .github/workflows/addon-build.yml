@@ -66,8 +66,11 @@ jobs:
           # The file the source already carries is set aside to compare with, so it cannot pass for a new build.
           $before = Join-Path $out 'before.bin'
           if (Test-Path -LiteralPath $built) { Move-Item -LiteralPath $built $before }
-          $run = Start-Process pwsh -ArgumentList '-NoProfile', '-NonInteractive', '-File', "`"$script`"" -NoNewWindow -Wait -PassThru `
+          $run = Start-Process pwsh -ArgumentList '-NoProfile', '-NonInteractive', '-File', "`"$script`"" -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $logs 'build.txt') -RedirectStandardError (Join-Path $logs 'build-errors.txt')
+          # Wait for the script only: the compiler leaves helper processes running, and waiting for them never ends.
+          $null = $run.Handle
+          if (-not $run.WaitForExit(900000)) { $run.Kill($true); throw 'The build did not finish in time. The private log says where.' }
           if ($run.ExitCode -ne 0) { throw 'The build stopped. The private log says why.' }
           if (-not (Test-Path -LiteralPath $built)) { throw 'The build made no file. The private log says more.' }
           Copy-Item -LiteralPath $built (Join-Path $out (Split-Path -Leaf $built))
