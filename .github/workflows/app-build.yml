@@ -184,11 +184,21 @@ jobs:
           Set-Item "env:${p}_QUICK_BUILD" $env:QUICK
           $log = Join-Path $env:LOGS 'test-build.txt'
           $out = Join-Path $env:RUNNER_TEMP 'app-out'
-          # One stream into the file: several redirections to the same file lock it against each other.
-          try { $all = @(& ./scripts/build-release.ps1 -OutDir $out -SkipTests *>&1) }
-          catch { "$($_ | Out-String)" | Add-Content -LiteralPath $log; throw 'The installer build stopped. The private log says why.' }
-          $r = $all | Where-Object { $_ -ne $null -and $_.PSObject.Properties.Name -contains 'SquirrelDir' } | Select-Object -Last 1
-          $all | Where-Object { -not ($_ -ne $null -and $_.PSObject.Properties.Name -contains 'SquirrelDir') } | Out-String -Width 400 | Add-Content -LiteralPath $log
+          # The build runs in a process of its own whose whole output goes to the file. Capturing it inside this shell is not
+          # enough: programs that write to the console from deeper down still reach the public log that way.
+          $result = Join-Path $env:RUNNER_TEMP 'build-result.json'
+          $child = Join-Path $env:RUNNER_TEMP 'build-child.ps1'
+          @'
+          param($Out, $Result)
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/build-release.ps1 -OutDir $Out -SkipTests | ForEach-Object {
+            if ($null -ne $_ -and $_.PSObject.Properties.Name -contains 'SquirrelDir') { $_ | Select-Object SquirrelDir, Version | ConvertTo-Json | Set-Content -LiteralPath $Result }
+            else { $_ }
+          }
+          '@ | Set-Content -LiteralPath $child
+          & pwsh -NoProfile -NonInteractive -File $child -Out $out -Result $result *> $log
+          if ($LASTEXITCODE -ne 0) { throw 'The installer build stopped. The private log says why.' }
+          $r = if (Test-Path -LiteralPath $result) { Get-Content -LiteralPath $result -Raw | ConvertFrom-Json }
           if (-not $r -or -not (Test-Path $r.SquirrelDir)) { throw 'The build made no installer folder.' }
           $audit = & node ./scripts/audit-private-release.cjs $r.SquirrelDir $r.Version 2>>$log
           if ($LASTEXITCODE -ne 0) { throw 'The privacy audit stopped the upload.' }
