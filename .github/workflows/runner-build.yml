@@ -143,6 +143,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
           FORCE: ${{ inputs.force }}
+          # A new key means a new build: a draft sealed with the old one could not be opened.
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
           SOURCE_URL: ${{ steps.source.outputs.url }}
           SOURCE_REF: ${{ steps.source.outputs.ref }}
           SOURCE_HEAD: ${{ steps.source.outputs.head }}

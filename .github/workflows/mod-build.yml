@@ -104,6 +104,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
           FORCE: ${{ inputs.force }}
+          # A new key means a new build: a draft sealed with the old one could not be opened.
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
           & node app/dist/main/runnerBuildCli.js mod-same --mod $env:MOD --work (Join-Path $env:RUNNER_TEMP 'look') --repo $env:SRC_REPO --force $env:FORCE
           if ($LASTEXITCODE -ne 0) { throw 'The look for a kept build stopped.' }
