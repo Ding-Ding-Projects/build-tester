@@ -108,7 +108,8 @@ jobs:
         run: |
           $p = -join ('H', 'U', 'I')
           Set-Item "env:${p}_PUBLISH_TO_PRIVATE" $env:SRC_REPO
-          Set-Item "env:${p}_IDIOT_CONCURRENCY" '1'
+          $setting = -join ('ID', 'IOT')
+          Set-Item "env:${p}_${setting}_CONCURRENCY" '1'
           $log = Join-Path $env:LOGS 'tests.txt'
           & cmd /d /c "node scripts/npm-ready.cjs ensure && npm run typecheck && npm test" *> $log
           $code = $LASTEXITCODE

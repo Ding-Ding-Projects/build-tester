@@ -110,8 +110,13 @@ jobs:
           "OUT=$(Join-Path $env:RUNNER_TEMP 'runner-out')" >> $env:GITHUB_ENV
           & npm ci --no-audit --no-fund --silent *> $null
           if ($LASTEXITCODE -ne 0) { throw 'npm ci stopped.' }
-          & node node_modules/typescript/bin/tsc -p tsconfig.main.json
-          if ($LASTEXITCODE -ne 0) { throw 'The helper did not compile.' }
+          # A compile error quotes the private source, so it goes to the private log only.
+          $compile = & node node_modules/typescript/bin/tsc -p tsconfig.main.json 2>&1 | ForEach-Object { "$_" }
+          if ($LASTEXITCODE -ne 0) {
+            New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
+            $compile | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'kept-logs/helper.txt')
+            throw 'The helper did not compile. The private log says why.'
+          }
 
       - name: Runner source
         id: source
@@ -120,8 +125,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tool = (Get-ChildItem app/dist/main -Filter 'vodkaD*Machine.js').FullName
-          $line = & node $tool source --variant $env:VARIANT --source $env:SOURCE --dir $env:SRC
-          if ($LASTEXITCODE -ne 0) { throw 'The runner source could not be fetched.' }
+          $problem = Join-Path $env:RUNNER_TEMP 'source-problem.txt'
+          $line = & node $tool source --variant $env:VARIANT --source $env:SOURCE --dir $env:SRC 2> $problem
+          if ($LASTEXITCODE -ne 0) {
+            New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
+            @($line) + @(Get-Content -LiteralPath $problem) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'kept-logs/source.txt')
+            throw 'The runner source could not be fetched. The private log says why.'
+          }
           # A kept copy of the source has a made-up address that is private: mask it, and leave it out of the line.
           foreach ($u in (Get-Content -LiteralPath $env:GITHUB_OUTPUT)) { if ($u -match '^url=(https?://[^/]*\.invalid/.*)$') { Write-Host "::add-mask::$($Matches[1])" } }
           $line = "$line" -replace 'https?://[^/\s]*\.invalid/[^\s,]*', 'the kept copy'
@@ -213,7 +223,10 @@ jobs:
           $env:CL = "$env:CL $env:BUILD_CL".Trim()
           if ($env:BUILD_RUSTFLAGS) { $env:RUSTFLAGS = $env:BUILD_RUSTFLAGS } else { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
           $cargo = $env:BUILD_ARGS -split ' '
-          & cargo @cargo 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/cargo.txt')
+          # The source was changed by the private app, and a warning or an error quotes it. The whole output goes to the
+          # private log; here only crate names, error codes and the closing line show.
+          & cargo @cargo 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/cargo.txt') |
+            ForEach-Object { if ($_ -cmatch '^\s*(Compiling [A-Za-z0-9_-]+ v[0-9][A-Za-z0-9.+-]*|Finished |error\[E[0-9]{4}\])') { $Matches[1] } elseif ($_ -cmatch '\b(LNK[0-9]{4})\b') { $Matches[1] } }
           $code = $LASTEXITCODE
           Pop-Location
           if ($code -ne 0) { throw "cargo stopped with code $code." }
@@ -235,8 +248,8 @@ jobs:
           & node app/dist/main/runnerBuildCli.js finish --variant $env:VARIANT --dir $env:SRC --out $env:OUT --source-commit $env:HELPER `
             --vodka-url $env:VODKA_URL --vodka-ref $env:VODKA_REF --vodka-head $env:VODKA_HEAD --copy $env:VODKA_COPY --cpu-target $env:CPU_TARGET `
             --toolchain $env:RUST_VERSION --run-id $env:GITHUB_RUN_ID --run-number $env:GITHUB_RUN_NUMBER --run-url $run `
-            --fingerprint "$env:FINGERPRINT"
-          if ($LASTEXITCODE -ne 0) { throw 'The package was not made.' }
+            --fingerprint "$env:FINGERPRINT" 2> (Join-Path $env:RUNNER_TEMP 'kept-logs/package.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'The package was not made. The private log says why.' }
 
       - name: Encrypt the zip
         if: ${{ inputs.ref == 'main' && steps.look.outputs.keep != 'true' }}

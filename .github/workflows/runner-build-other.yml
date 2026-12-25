@@ -78,8 +78,13 @@ jobs:
         run: |
           & npm ci --no-audit --no-fund --silent *> $null
           if ($LASTEXITCODE -ne 0) { throw 'npm ci stopped.' }
-          & node node_modules/typescript/bin/tsc -p tsconfig.main.json
-          if ($LASTEXITCODE -ne 0) { throw 'The helper did not compile.' }
+          # A compile error quotes the private source, so it goes to the private log only.
+          $compile = & node node_modules/typescript/bin/tsc -p tsconfig.main.json 2>&1 | ForEach-Object { "$_" }
+          if ($LASTEXITCODE -ne 0) {
+            New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
+            $compile | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'kept-logs/helper.txt')
+            throw 'The helper did not compile. The private log says why.'
+          }
           "helper=$((& git rev-parse HEAD).Trim())" >> $env:GITHUB_OUTPUT
 
       - name: Build the runner with the app's own Build

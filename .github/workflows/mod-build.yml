@@ -2,7 +2,7 @@
 # allows changes, from the copy of its public source the private app keeps, with that app's helper (read with ORG_TOKEN), so the text changes come from the private source at run time and nothing
 # of them is kept here. Each mod's files are zipped, encrypted with BUILD_KEY and published as a hidden DRAFT release of
 # the private repository. A mod whose source, changes and compilers are those of its newest draft keeps that draft
-# (tick force to build anyway). The log shows step lines and error lines only. Nothing built is uploaded here.
+# (tick force to build anyway). The log shows step lines and counts only; the rest is in the private log. Nothing built is uploaded here.
 name: Mod build
 
 on:
@@ -92,8 +92,13 @@ jobs:
         run: |
           & npm ci --no-audit --no-fund --silent *> $null
           if ($LASTEXITCODE -ne 0) { throw 'npm ci stopped.' }
-          & node node_modules/typescript/bin/tsc -p tsconfig.main.json
-          if ($LASTEXITCODE -ne 0) { throw 'The helper did not compile.' }
+          # A compile error quotes the private source, so it goes to the private log only.
+          $compile = & node node_modules/typescript/bin/tsc -p tsconfig.main.json 2>&1 | ForEach-Object { "$_" }
+          if ($LASTEXITCODE -ne 0) {
+            New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
+            $compile | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'kept-logs/helper.txt')
+            throw 'The helper did not compile. The private log says why.'
+          }
           "head=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
 
       # Each mod decides for itself: the same source, changes and compilers as its newest kept draft mean no build.
@@ -116,8 +121,11 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'mod-work'
           $out = Join-Path $env:RUNNER_TEMP "mod-out-$env:MOD"
           New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'kept-logs') | Out-Null
-          & node app/dist/main/modBuildCli.js $env:MOD $work $out 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/build.txt')
-          if ($LASTEXITCODE -ne 0) { throw "The $env:MOD build stopped." }
+          # The whole output goes to the private log, because the text comes from the private app. Only fixed step lines and
+          # counts show here.
+          & node app/dist/main/modBuildCli.js $env:MOD $work $out 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/build.txt') |
+            Where-Object { $_ -cmatch '^(== (Clone|Tools|Text|Build|Collect|Ready)|Build kind: [a-z]+|Text changed in [0-9]+ files\.|Collected [0-9]+ files\.)$' }
+          if ($LASTEXITCODE -ne 0) { throw "The $env:MOD build stopped. The private log says why." }
           "OUT=$out" >> $env:GITHUB_ENV
 
       - name: Zip and encrypt
