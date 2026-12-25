@@ -32,7 +32,7 @@ runs:
         Remove-Item -LiteralPath $zip -Force
         if (-not $ok) { 'The log could not be stored privately.'; exit 0 }
         'The readable log is on a private release.' | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
-        $rows = & gh api "repos/$repo/releases?per_page=100" --jq '.[] | [.created_at, .tag_name] | @tsv' 2>$null
+        $rows = & gh api "repos/$repo/releases?per_page=100" --jq '.[] | [.published_at, .tag_name] | @tsv' 2>$null
         $same = "^$([regex]::Escape($kind))-run[0-9]+-[0-9]+$"
         $old = @($rows | ForEach-Object { , ("$_" -split "`t") } | Where-Object { $_[1] -cmatch $same } | Sort-Object { $_[0] } -Descending | Select-Object -Skip 20)
         foreach ($row in $old) { & gh release delete $row[1] -R $repo --yes --cleanup-tag *> $null }
