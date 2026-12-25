@@ -1,6 +1,7 @@
 # Keeps the readable log files of one run as a release of the private index repository (LOG_REPO, from private-settings).
 # Nothing of them reaches this public repository. It stores nothing when that repository is not private, and a log that
-# could not be stored never turns a run red. The newest 20 releases of each kind stay.
+# could not be stored never turns a run red. The newest 20 releases of each kind stay. A draft is never removed: it can
+# be the log that another run is still uploading.
 name: Keep log
 description: Store the readable logs of this run privately
 inputs:
@@ -32,7 +33,7 @@ runs:
         Remove-Item -LiteralPath $zip -Force
         if (-not $ok) { 'The log could not be stored privately.'; exit 0 }
         'The readable log is on a private release.' | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
-        $rows = & gh api "repos/$repo/releases?per_page=100" --jq '.[] | [.published_at, .tag_name] | @tsv' 2>$null
+        $rows = & gh api "repos/$repo/releases?per_page=100" --jq '.[] | select(.draft | not) | [.published_at, .tag_name] | @tsv' 2>$null
         $same = "^$([regex]::Escape($kind))-run[0-9]+-[0-9]+$"
         $old = @($rows | ForEach-Object { , ("$_" -split "`t") } | Where-Object { $_[1] -cmatch $same } | Sort-Object { $_[0] } -Descending | Select-Object -Skip 20)
         foreach ($row in $old) { & gh release delete $row[1] -R $repo --yes --cleanup-tag *> $null }

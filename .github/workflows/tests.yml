@@ -16,15 +16,31 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: tests
-  cancel-in-progress: false
-
+# Checks of different refs run at the same time; only checks of the very same ref wait for each other. The group
+# holds a hash of the ref, not the ref, because GitHub shows group names on the run page. That takes a small job
+# first, which reads the input from the event file so its log does not repeat the ref.
 jobs:
-  tests:
+  key:
     if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      group: ${{ steps.hash.outputs.group }}
+    steps:
+      - id: hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          hash=$(jq -j '.inputs.ref // "main"' "$GITHUB_EVENT_PATH" | sha256sum)
+          echo "group=${hash%% *}" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: key
     timeout-minutes: 45
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tests-${{ needs.key.outputs.group }}
+      cancel-in-progress: false
     steps:
       - name: Private settings
         id: where
