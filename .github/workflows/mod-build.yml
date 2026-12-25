@@ -1,7 +1,8 @@
 # Mod build, run by hand or by the App build on this public repository's free minutes: builds every mod whose licence
 # allows changes, from the copy of its public source the private app keeps, with that app's helper (read with ORG_TOKEN), so the text changes come from the private source at run time and nothing
 # of them is kept here. Each mod's files are zipped, encrypted with BUILD_KEY and published as a hidden DRAFT release of
-# the private repository. The log shows step lines and error lines only. Nothing built is uploaded here.
+# the private repository. A mod whose source, changes and compilers are those of its newest draft keeps that draft
+# (tick force to build anyway). The log shows step lines and error lines only. Nothing built is uploaded here.
 name: Mod build
 
 on:
@@ -12,6 +13,11 @@ on:
         type: choice
         options: [all, menyoo, kerosene, vise, worldsmith, ober, radio, achievements, variable, x3gps, modmee, truekeys, jf, keystone, sixm]
         default: all
+      force:
+        description: Build even when nothing changed since the kept build
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -91,7 +97,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The helper did not compile.' }
           "head=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
 
+      # Each mod decides for itself: the same source, changes and compilers as its newest kept draft mean no build.
+      - name: Look for a kept build of the same inputs
+        id: look
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          & node app/dist/main/runnerBuildCli.js mod-same --mod $env:MOD --work (Join-Path $env:RUNNER_TEMP 'look') --repo $env:SRC_REPO --force $env:FORCE
+          if ($LASTEXITCODE -ne 0) { throw 'The look for a kept build stopped.' }
+
       - name: Clone, change the text and build
+        if: ${{ steps.look.outputs.keep != 'true' }}
         shell: pwsh
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'mod-work'
@@ -103,6 +121,7 @@ jobs:
 
       - name: Zip and encrypt
         id: seal
+        if: ${{ steps.look.outputs.keep != 'true' }}
         shell: pwsh
         env:
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
@@ -115,26 +134,30 @@ jobs:
           "sealed=$zip.enc" >> $env:GITHUB_OUTPUT
 
       - name: Publish the hidden draft to the private repository
+        if: ${{ steps.look.outputs.keep != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
           SEALED: ${{ steps.seal.outputs.sealed }}
           HELPER: ${{ steps.helper.outputs.head }}
+          FINGERPRINT: ${{ steps.look.outputs.fingerprint }}
         run: |
           set -euo pipefail
           tag="mod-build-$MOD-run$GITHUB_RUN_NUMBER"
           notes=$(printf '%s\n' "Hidden encrypted mod build. Only the app with the same key can decrypt it." "" \
             "- Mod: $MOD" "- Source commit: $HELPER" "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
-          gh release create "$tag" "$SEALED" -R "$SRC_REPO" --draft --target "$HELPER" --title "Mod build $MOD (run $GITHUB_RUN_NUMBER)" --notes "$notes" > /dev/null
+          node app/dist/main/runnerBuildCli.js mod-manifest --mod "$MOD" --run-number "$GITHUB_RUN_NUMBER" --zip "$SEALED" --out "$RUNNER_TEMP" --fingerprint "$FINGERPRINT"
+          gh release create "$tag" "$SEALED" "$RUNNER_TEMP/$tag.manifest.json" -R "$SRC_REPO" --draft --target "$HELPER" --title "Mod build $MOD (run $GITHUB_RUN_NUMBER)" --notes "$notes" > /dev/null
           echo "Published the encrypted hidden draft for $MOD." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep only the newest draft of this mod
+        if: ${{ steps.look.outputs.keep != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
         run: |
           set -euo pipefail
-          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --jq "[.[] | select(.draft and (.tag_name | startswith(\"mod-build-$MOD-run\")))] | sort_by(.created_at) | reverse | .[1:] | .[].id")
+          ids=$(gh api "repos/$SRC_REPO/releases?per_page=100" --jq "[.[] | select(.draft and (.tag_name | startswith(\"mod-build-$MOD-run\")))] | sort_by(.tag_name | ltrimstr(\"mod-build-$MOD-run\") | tonumber) | reverse | .[1:] | .[].id")
           for id in $ids; do
             [[ "$id" =~ ^[0-9]+$ ]] || { echo "Not a release id." >&2; exit 1; }
             gh api -X DELETE "repos/$SRC_REPO/releases/$id" > /dev/null

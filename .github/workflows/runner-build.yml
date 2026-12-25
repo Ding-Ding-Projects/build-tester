@@ -1,6 +1,7 @@
 # Runner build, run by hand on this public repository's free minutes: builds one runner from its public source the
 # way the private app's own Build does (its helper comes from the private source, read with ORG_TOKEN), encrypts the
-# zip with BUILD_KEY and publishes it as a hidden DRAFT release of the private repository. Only the app on a PC that
+# zip with BUILD_KEY and publishes it as a hidden DRAFT release of the private repository. When nothing that decides the
+# result changed since the newest draft, that draft is kept and nothing is compiled (tick force to build anyway). Only the app on a PC that
 # holds the same key can decrypt and install it. Nothing built is uploaded here.
 name: Runner build
 
@@ -22,6 +23,11 @@ on:
         type: choice
         options: [x86-64-v3, baseline]
         default: x86-64-v3
+      force:
+        description: Build even when nothing changed since the kept build
+        type: boolean
+        required: false
+        default: false
       ref:
         description: "main builds and publishes; any other branch of the private source is only checked and tested"
         type: string
@@ -44,6 +50,10 @@ jobs:
       VARIANT: ${{ inputs.runner }}
       SOURCE: ${{ inputs.source }}
       CPU_TARGET: ${{ inputs.cpu_target }}
+      # What cargo is given. The fingerprint reads the same values, so a changed flag builds again.
+      BUILD_ARGS: build --release --locked -p larp
+      BUILD_RUSTFLAGS: ${{ inputs.cpu_target == 'x86-64-v3' && '-C target-cpu=x86-64-v3' || '' }}
+      BUILD_CL: /source-charset:utf-8
     steps:
       - name: Private settings
         id: where
@@ -100,30 +110,6 @@ jobs:
           "helper=$((& git rev-parse HEAD).Trim())" >> $env:GITHUB_OUTPUT
           $line | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
-      - name: Cargo download cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: runner-cargo-${{ inputs.runner }}-${{ steps.source.outputs.head }}
-          restore-keys: runner-cargo-${{ inputs.runner }}-
-
-      - name: Rust toolchain
-        id: rust
-        shell: pwsh
-        env:
-          TOOLCHAIN: ${{ steps.source.outputs.toolchain }}
-        run: |
-          & rustup toolchain install $env:TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc --no-self-update
-          if ($LASTEXITCODE -ne 0) { throw "rustup could not install $env:TOOLCHAIN." }
-          Push-Location $env:SRC
-          if (-not (Test-Path 'rust-toolchain.toml')) { & rustup override set $env:TOOLCHAIN }
-          $v = (& rustc -V).Trim()
-          Pop-Location
-          "version=$v" >> $env:GITHUB_OUTPUT
-
       - name: The app's changes to the source
         shell: pwsh
         run: |
@@ -148,28 +134,72 @@ jobs:
           if (-not $found) { throw 'No dxc on this runner takes HLSL 2021.' }
           "DXC=$found" >> $env:GITHUB_ENV
 
+      # Everything that decides the result goes into one fingerprint. When the newest kept draft carries the same one and
+      # is whole, nothing below compiles or publishes. Any doubt builds. A branch that is only checked is always checked.
+      - name: Look for a kept build of the same inputs
+        id: look
+        if: ${{ inputs.ref == 'main' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+          FORCE: ${{ inputs.force }}
+          SOURCE_URL: ${{ steps.source.outputs.url }}
+          SOURCE_REF: ${{ steps.source.outputs.ref }}
+          SOURCE_HEAD: ${{ steps.source.outputs.head }}
+          SOURCE_TOOLCHAIN: ${{ steps.source.outputs.toolchain }}
+        run: |
+          & node app/dist/main/runnerBuildCli.js same --variant $env:VARIANT --dir $env:SRC --cpu-target $env:CPU_TARGET --repo $env:SRC_REPO --force $env:FORCE
+          if ($LASTEXITCODE -ne 0) { throw 'The look for a kept build stopped.' }
+
+      - name: Cargo download cache
+        if: ${{ steps.look.outputs.keep != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: runner-cargo-${{ inputs.runner }}-${{ steps.source.outputs.head }}
+          restore-keys: runner-cargo-${{ inputs.runner }}-
+
+      - name: Rust toolchain
+        id: rust
+        if: ${{ steps.look.outputs.keep != 'true' }}
+        shell: pwsh
+        env:
+          TOOLCHAIN: ${{ steps.source.outputs.toolchain }}
+        run: |
+          & rustup toolchain install $env:TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup could not install $env:TOOLCHAIN." }
+          Push-Location $env:SRC
+          if (-not (Test-Path 'rust-toolchain.toml')) { & rustup override set $env:TOOLCHAIN }
+          $v = (& rustc -V).Trim()
+          Pop-Location
+          "version=$v" >> $env:GITHUB_OUTPUT
+
       - name: Check and test a branch
         if: ${{ inputs.ref != 'main' }}
         shell: pwsh
         run: |
-          $env:CL = "$env:CL /source-charset:utf-8".Trim()
+          $env:CL = "$env:CL $env:BUILD_CL".Trim()
           & node app/dist/main/runnerBuildCli.js try --dir $env:SRC --logs (Join-Path $env:RUNNER_TEMP 'kept-logs')
           if ($LASTEXITCODE -ne 0) { throw 'The branch did not pass. The log is with the private logs.' }
 
       - name: cargo build --release --locked -p larp
-        if: ${{ inputs.ref == 'main' }}
+        if: ${{ inputs.ref == 'main' && steps.look.outputs.keep != 'true' }}
         shell: pwsh
         run: |
           Push-Location $env:SRC
-          $env:CL = "$env:CL /source-charset:utf-8".Trim()
-          if ($env:CPU_TARGET -ceq 'x86-64-v3') { $env:RUSTFLAGS = '-C target-cpu=x86-64-v3' } else { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
-          & cargo build --release --locked -p larp 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/cargo.txt')
+          $env:CL = "$env:CL $env:BUILD_CL".Trim()
+          if ($env:BUILD_RUSTFLAGS) { $env:RUSTFLAGS = $env:BUILD_RUSTFLAGS } else { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
+          $cargo = $env:BUILD_ARGS -split ' '
+          & cargo @cargo 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'kept-logs/cargo.txt')
           $code = $LASTEXITCODE
           Pop-Location
           if ($code -ne 0) { throw "cargo stopped with code $code." }
 
       - name: Shader pack, stamp, zip and manifest
-        if: ${{ inputs.ref == 'main' }}
+        if: ${{ inputs.ref == 'main' && steps.look.outputs.keep != 'true' }}
         id: package
         shell: pwsh
         env:
@@ -179,15 +209,17 @@ jobs:
           VODKA_COPY: ${{ steps.source.outputs.copy }}
           RUST_VERSION: ${{ steps.rust.outputs.version }}
           HELPER: ${{ steps.source.outputs.helper }}
+          FINGERPRINT: ${{ steps.look.outputs.fingerprint }}
         run: |
           $run = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
           & node app/dist/main/runnerBuildCli.js finish --variant $env:VARIANT --dir $env:SRC --out $env:OUT --source-commit $env:HELPER `
             --vodka-url $env:VODKA_URL --vodka-ref $env:VODKA_REF --vodka-head $env:VODKA_HEAD --copy $env:VODKA_COPY --cpu-target $env:CPU_TARGET `
-            --toolchain $env:RUST_VERSION --run-id $env:GITHUB_RUN_ID --run-number $env:GITHUB_RUN_NUMBER --run-url $run
+            --toolchain $env:RUST_VERSION --run-id $env:GITHUB_RUN_ID --run-number $env:GITHUB_RUN_NUMBER --run-url $run `
+            --fingerprint "$env:FINGERPRINT"
           if ($LASTEXITCODE -ne 0) { throw 'The package was not made.' }
 
       - name: Encrypt the zip
-        if: ${{ inputs.ref == 'main' }}
+        if: ${{ inputs.ref == 'main' && steps.look.outputs.keep != 'true' }}
         id: seal
         shell: pwsh
         env:
@@ -200,7 +232,7 @@ jobs:
           "sealed=$($env:ZIP).enc" >> $env:GITHUB_OUTPUT
 
       - name: Publish the hidden draft to the private repository
-        if: ${{ inputs.ref == 'main' }}
+        if: ${{ inputs.ref == 'main' && steps.look.outputs.keep != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
@@ -223,8 +255,9 @@ jobs:
           gh release create "$TAG" "$SEALED" "$MANIFEST" -R "$SRC_REPO" --draft --target "$HELPER" --title "$title" --notes "$notes" > /dev/null
           echo "Published the encrypted hidden draft $TAG." >> "$GITHUB_STEP_SUMMARY"
 
+      # A kept build is the newest one, and a run that kept it publishes and deletes nothing.
       - name: Keep the newest five drafts of this runner
-        if: ${{ inputs.ref == 'main' }}
+        if: ${{ inputs.ref == 'main' && steps.look.outputs.keep != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ORG_TOKEN }}
