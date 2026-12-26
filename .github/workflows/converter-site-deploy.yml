@@ -145,24 +145,40 @@ jobs:
           echo "Before the upload: the address asks a signed-out visitor for the sign-in."
           CLOUDFLARE_ACCOUNT_ID=$account npx --yes wrangler@4 pages deploy "$SITE" --project-name "$PROJECT" --branch main --commit-hash "$(git -C src rev-parse HEAD)" --commit-dirty=true > /tmp/deploy.log 2>&1 || { echo "The upload failed."; exit 1; }
           sleep 10
-          open=0; checked=0
+          # After the upload every address is asked again, signed out. "locked" is the only good answer: the sign-in.
+          # An address that does not answer yet (no connection, or a 5xx) is asked again for up to two minutes.
+          # Anything else, such as a page, a 404 or another redirect, counts as open.
+          answer() {
+            local got code
+            for _ in $(seq 1 20); do
+              got=$(signed_out "$1"); code=${got%% *}
+              if [[ "$got" =~ ^30[2378]\ https://[^/]+\.cloudflareaccess\.com/ ]]; then echo locked; return; fi
+              if [[ "$code" == 000 || "$code" == 5* ]]; then sleep 6; continue; fi
+              echo "open (HTTP $code)"; return
+            done
+            echo "silent (HTTP $code)"
+          }
+          bad=0; checked=0
           while IFS= read -r file; do
             checked=$((checked + 1))
-            asks_sign_in "https://$HOST/${file#./}" || open=$((open + 1))
+            got=$(answer "https://$HOST/${file#./}")
+            [ "$got" = locked ] || { bad=$((bad + 1)); echo "File $checked: $got."; }
           done < <(cd "$SITE" && find . -type f | sort)
-          asks_sign_in "https://$HOST/" || open=$((open + 1))
+          got=$(answer "https://$HOST/"); [ "$got" = locked ] || { bad=$((bad + 1)); echo "The address itself: $got."; }
           # The upload also gets addresses of its own under the project's address. Each of them must ask too.
           previews=0
           while IFS= read -r address; do
             [[ "$address" =~ ^https://[a-z0-9.-]+\.pages\.dev$ ]] || continue
             echo "::add-mask::${address#https://}"
             previews=$((previews + 1))
-            asks_sign_in "$address/" || open=$((open + 1))
-            asks_sign_in "$address/index.html" || open=$((open + 1))
+            for path in / /index.html; do
+              got=$(answer "$address$path")
+              [ "$got" = locked ] || { bad=$((bad + 1)); echo "Preview address $previews: $got."; }
+            done
           done < <(api GET "accounts/$account/pages/projects/$PROJECT/deployments" | jq -r '.result[]? | (.url // empty), (.aliases // [])[]' | sort -u)
           [ "$previews" -ge 1 ] || { echo "The upload's own addresses could not be read, so they could not be checked."; remove_project; exit 1; }
-          if [ "$open" != 0 ]; then
-            echo "After the upload: $open check(s) did not send a signed-out visitor to the sign-in."
+          if [ "$bad" != 0 ]; then
+            echo "After the upload: $bad check(s) did not get the sign-in."
             remove_project
             exit 1
           fi
