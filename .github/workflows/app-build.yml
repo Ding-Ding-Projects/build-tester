@@ -6,6 +6,7 @@
 # Green tests: a normal release. Red tests: the same files go on a test prerelease that installed copies never take,
 # and the run ends red.
 name: Normal build
+run-name: ${{ inputs.quick && 'Quick build' || inputs.mode == 'full' && 'Full build' || inputs.mode == 'quick' && 'Quick build' || 'Normal build' }}
 
 on:
   workflow_dispatch:
