@@ -1,0 +1,35 @@
+# Quick build: runs the normal App build with mode=quick. It builds the app only, starting no runner build or
+# mod build and packing no ready-built runner inside.
+name: Quick build
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new real release at the next free version (untick for a test prerelease only)
+        type: boolean
+        required: false
+        default: true
+      skip_tests:
+        description: Skip the typecheck and tests
+        type: boolean
+        required: false
+        default: false
+      evidence:
+        description: Also run the Linux evidence job
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    uses: ./.github/workflows/app-build.yml
+    with:
+      mode: quick
+      publish: ${{ inputs.publish }}
+      skip_tests: ${{ inputs.skip_tests }}
+      evidence: ${{ inputs.evidence }}
+    secrets: inherit

@@ -5,7 +5,7 @@
 # files are kept as a release of the private index repository.
 # Green tests: a normal release. Red tests: the same files go on a test prerelease that installed copies never take,
 # and the run ends red.
-name: App build
+name: Normal build
 
 on:
   workflow_dispatch:
@@ -20,8 +20,41 @@ on:
         type: boolean
         required: false
         default: false
+      evidence:
+        description: Also run the Linux evidence job (types, tests, HuiShots, Cheap Jor matrix, recording)
+        type: boolean
+        required: false
+        default: false
+      mode:
+        description: "Quick: app only. Normal: with Vodka. Full: every source-built runner and built mod inside"
+        type: choice
+        options: [normal, full, quick]
+        required: false
+        default: normal
       quick:
-        description: Quick build (the app only; no runner build or mod builds alongside, and no ready-built runner inside)
+        description: Old name for quick mode (the app only; kept so older copies of the app still work)
+        type: boolean
+        required: false
+        default: false
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        required: false
+        default: true
+      skip_tests:
+        type: boolean
+        required: false
+        default: false
+      evidence:
+        type: boolean
+        required: false
+        default: false
+      mode:
+        type: string
+        required: false
+        default: normal
+      quick:
         type: boolean
         required: false
         default: false
@@ -35,9 +68,9 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       GH_TOKEN: ${{ secrets.ORG_TOKEN }}
     steps:
@@ -60,11 +93,23 @@ jobs:
           echo "LOGS=$RUNNER_TEMP/app-build-logs" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/app-build-logs"
 
-      # Every release run also builds the Vodka runner. It starts the separate Runner build workflow and does not wait for
-      # it, so the app release is never held back by the runner build. A failure to start it is reported, not fatal.
-      # A quick build is the app only, so nothing is started alongside.
+      - name: Choose the build mode
+        id: mode
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+          QUICK: ${{ inputs.quick }}
+        run: |
+          $quick = $env:QUICK -eq 'true'
+          $mode = if ($quick) { 'quick' } elseif ($env:MODE -in @('normal', 'full', 'quick')) { $env:MODE } else { 'normal' }
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          "mode=$mode" >> $env:GITHUB_ENV
+          "Build mode: $mode." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+
+      # Every release in Normal mode also builds the main runner (Vodka) alongside, without waiting for it. A quick
+      # build is the app only. A full build starts every source-built runner and mod below and waits for them.
       - name: Start the Vodka runner build alongside
-        if: ${{ inputs.publish && !inputs.quick }}
+        if: ${{ inputs.publish && steps.mode.outputs.mode == 'normal' }}
         shell: bash
         run: |
           if gh workflow run runner-build.yml -R "$GITHUB_REPOSITORY" --ref main -f runner=vodka >/dev/null 2>&1; then
@@ -75,7 +120,7 @@ jobs:
 
       # The mods with changed text are built the same way: their own workflow, never waited for.
       - name: Start the mod builds alongside
-        if: ${{ inputs.publish && !inputs.quick }}
+        if: ${{ inputs.publish && steps.mode.outputs.mode == 'normal' }}
         shell: bash
         run: |
           if gh workflow run mod-build.yml -R "$GITHUB_REPOSITORY" --ref main -f mod=all >/dev/null 2>&1; then
@@ -83,6 +128,45 @@ jobs:
           else
             echo "::warning::The mod builds could not be started. The app release goes on."
           fi
+
+      # A Full build starts every source-built runner and every mod build first, then runs the tests while they
+      # compile, and waits for all of them before packing their ready-built files into the release.
+      - name: Start every runner and mod build for a Full build
+        id: fullstart
+        if: ${{ steps.mode.outputs.mode == 'full' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pairs = @(
+            @{ workflow = 'runner-build.yml'; args = @('runner=vodka'); label = 'Vodka' },
+            @{ workflow = 'runner-build.yml'; args = @('runner=vodka-rdna'); label = 'Vodka-RDNA' },
+            @{ workflow = 'runner-build-other.yml'; args = @('runner=sandbar'); label = 'SandBar' },
+            @{ workflow = 'runner-build-other.yml'; args = @('runner=victory-bogdy'); label = 'Bogdy' },
+            @{ workflow = 'mod-build.yml'; args = @('mod=all'); label = 'mods' }
+          )
+          $started = @()
+          foreach ($p in $pairs) {
+            $before = @(& gh run list -R $env:GITHUB_REPOSITORY --workflow $p.workflow --limit 100 --json databaseId | ConvertFrom-Json | ForEach-Object { [long]$_.databaseId })
+            if ($LASTEXITCODE -ne 0) { throw "Could not read the runs of $($p.workflow)." }
+            $cmd = @('workflow', 'run', $p.workflow, '-R', $env:GITHUB_REPOSITORY, '--ref', 'main')
+            foreach ($a in $p.args) { $cmd += @('-f', $a) }
+            & gh @cmd *> $null
+            if ($LASTEXITCODE -ne 0) { throw "Could not start $($p.workflow) ($($p.args -join ' '))." }
+            $new = $null
+            for ($i = 0; $i -lt 30 -and -not $new; $i++) {
+              Start-Sleep -Seconds 2
+              $rows = & gh run list -R $env:GITHUB_REPOSITORY --workflow $p.workflow --limit 100 --json databaseId,createdAt,event | ConvertFrom-Json
+              $new = $rows | Where-Object { $before -notcontains [long]$_.databaseId -and $_.event -eq 'workflow_dispatch' } | Sort-Object { [DateTimeOffset]::Parse($_.createdAt) } | Select-Object -Last 1
+            }
+            if (-not $new) { throw "Started $($p.workflow) ($($p.args -join ' ')) but could not find its run yet." }
+            $id = [long]$new.databaseId
+            $url = "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$id"
+            $started += [pscustomobject]@{ label = $p.label; workflow = $p.workflow; args = ($p.args -join ' '); id = $id; url = $url }
+            "Started $($p.label) prebuild ($($p.workflow)): $url" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          }
+          $started | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'full-prebuilds.json')
 
       - name: Check out the source
         uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
@@ -115,6 +199,34 @@ jobs:
           $code = $LASTEXITCODE
           if (Test-Path dist/main/builderCli.js) { & node dist/main/builderCli.js summary $log | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY }
           if ($code -ne 0) { throw "Typecheck or tests are red (exit code $code)." }
+
+      - name: Wait for the Full build's runners and mods
+        if: ${{ steps.mode.outputs.mode == 'full' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP 'full-prebuilds.json'
+          if (-not (Test-Path -LiteralPath $file)) { throw 'The Full build started no runner or mod builds.' }
+          $rows = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+          $left = @{}
+          foreach ($x in @($rows)) { $left[[long]$x.id] = $x }
+          $deadline = (Get-Date).AddMinutes(100)
+          while ($left.Count -gt 0 -and (Get-Date) -lt $deadline) {
+            foreach ($id in @($left.Keys)) {
+              $r = & gh run view $id -R $env:GITHUB_REPOSITORY --json status,conclusion,url | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0) { continue }
+              if ($r.status -eq 'completed') {
+                if ($r.conclusion -ne 'success') { throw "The Full build prebuild $id ended $($r.conclusion): $($r.url)" }
+                "Prebuild $id finished green: $($r.url)" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+                $left.Remove($id)
+              }
+            }
+            if ($left.Count -gt 0) { Start-Sleep -Seconds 30 }
+          }
+          if ($left.Count -gt 0) { throw "The Full build prebuilds did not finish in time: $((@($left.Values | ForEach-Object { $_.url })) -join ', ')" }
+          'Every runner and mod prebuild finished green.' | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
       - name: Pin the release source and pick the version
         id: source
@@ -158,31 +270,34 @@ jobs:
         shell: pwsh
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
-          QUICK: ${{ inputs.quick }}
+          MODE: ${{ steps.mode.outputs.mode }}
           BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
           $p = -join ('H', 'U', 'I')
           Set-Item "env:${p}_PUBLISH_TO_PRIVATE" $env:SRC_REPO
-          # The installer carries the kept sources and the newest ready-built runner, so both must be there.
+          # Every release carries the raw sources; Quick carries no ready-built runner.
           Set-Item "env:${p}_REQUIRE_SOURCES" 'true'
-          # Quick: the build leaves the ready-built runner out. The kept sources still travel inside.
-          Set-Item "env:${p}_QUICK_BUILD" $env:QUICK
+          Set-Item "env:${p}_BUILD_MODE" $env:MODE
+          Set-Item "env:${p}_QUICK_BUILD" ($env:MODE -eq 'quick' ? 'true' : 'false')
           $source = & git rev-parse --verify HEAD
           if ($LASTEXITCODE -ne 0 -or $source -cne $env:SOURCE_SHA) { throw 'The pinned release source changed.' }
           & cmd /d /c "build-installer.bat --with-docs --skip-tests" *> (Join-Path $env:LOGS 'release.txt')
           if ($LASTEXITCODE -ne 0) { throw 'The release build stopped. The encrypted log says why.' }
-          $(if ($env:QUICK -eq 'true') { 'Published the release (quick build: the app only).' } else { 'Published the release.' }) | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          $(if ($env:MODE -eq 'quick') { 'Published the release (quick build: app only).' } elseif ($env:MODE -eq 'full') { 'Published the release (Full build: every source-built runner and built mod inside).' } else { 'Published the release (Normal build: the ready-built main runner inside).' }) | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
       - name: Build a test prerelease because the tests are red, or publish is off
         id: test
         if: ${{ !inputs.publish || (!inputs.skip_tests && steps.tests.outcome == 'failure') }}
         shell: pwsh
         env:
-          QUICK: ${{ inputs.quick }}
+          MODE: ${{ steps.mode.outputs.mode }}
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
         run: |
           $p = -join ('H', 'U', 'I')
           Set-Item "env:${p}_PUBLISH_TO_PRIVATE" $env:SRC_REPO
-          Set-Item "env:${p}_QUICK_BUILD" $env:QUICK
+          Set-Item "env:${p}_REQUIRE_SOURCES" 'true'
+          Set-Item "env:${p}_BUILD_MODE" $env:MODE
+          Set-Item "env:${p}_QUICK_BUILD" ($env:MODE -eq 'quick' ? 'true' : 'false')
           $log = Join-Path $env:LOGS 'test-build.txt'
           $out = Join-Path $env:RUNNER_TEMP 'app-out'
           # The build runs in a process of its own whose whole output goes to the file. Capturing it inside this shell is not
@@ -209,7 +324,7 @@ jobs:
           $source = (& git rev-parse --verify HEAD).Trim()
           $tag = "build-v$($r.Version)-run$($env:GITHUB_RUN_NUMBER)"
           $notes = "Test build, not a release. Installed copies never update to it. Source commit: $source."
-          & gh release create $tag @paths -R $env:SRC_REPO --target $source --title "Test build $($r.Version) (run $($env:GITHUB_RUN_NUMBER))$(if ($env:QUICK -eq 'true') { ', quick' })" --notes $notes --prerelease *>> $log
+          & gh release create $tag @paths -R $env:SRC_REPO --target $source --title "Test build $($r.Version) (run $($env:GITHUB_RUN_NUMBER))$(if ($env:MODE -eq 'quick') { ', quick' } elseif ($env:MODE -eq 'full') { ', full' })" --notes $notes --prerelease *>> $log
           if ($LASTEXITCODE -ne 0) { throw 'The test prerelease could not be made.' }
           "Test prerelease $tag published with $($paths.Count) files." | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
 
