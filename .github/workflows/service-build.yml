@@ -1,6 +1,12 @@
 name: Service build
 on:
   workflow_dispatch:
+    inputs:
+      destination:
+        description: Private delivery method
+        type: choice
+        options: [registry, archive]
+        default: registry
 
 permissions:
   contents: read
@@ -42,6 +48,7 @@ jobs:
           set -euo pipefail
           docker build --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "org.opencontainers.image.source=https://github.com/$SRC_REPO" -t local-build:current . > "$RUNNER_TEMP/build.log" 2>&1
       - name: Publish to the private registry
+        if: inputs.destination == 'registry'
         working-directory: src
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.ORG_TOKEN || secrets.GITHUB_TOKEN }}
@@ -49,9 +56,25 @@ jobs:
           set -euo pipefail
           bash scripts/publish-image.sh > "$RUNNER_TEMP/publish.log" 2>&1 || {
             echo "Private publication failed at stage $(grep -E '^stage: [0-9]+$' "$RUNNER_TEMP/publish.log" | tail -1 | cut -d' ' -f2 || true)."
+            if grep -Eiq 'denied|permission|unauthorized|forbidden|insufficient.scope' "$RUNNER_TEMP/publish.log"; then
+              echo 'Registry authorization was rejected.'
+            fi
+            scopes=$(gh api --include user 2>/dev/null | awk 'tolower($1)=="x-oauth-scopes:" {print tolower($0)}')
+            if [[ -n "$scopes" && "$scopes" != *write:packages* ]]; then
+              echo 'The publication credential lacks write:packages.'
+            fi
             exit 1
           }
           echo 'Verified private visibility, source and digest.'
+      - name: Publish a private image archive
+        if: inputs.destination == 'archive'
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.ORG_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/publish-archive.sh > "$RUNNER_TEMP/publish.log" 2>&1
+          echo 'Verified private visibility, image archive, target revision and checksums.'
       - name: Remove working files
         if: always()
         run: |

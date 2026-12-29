@@ -68,7 +68,7 @@ jobs:
           ( cd src && node "$SET_SITE_BUILD" --gate access --out "$RUNNER_TEMP/site" ) > /dev/null 2>&1 || { echo "The site build failed. Run the build on a PC to see why."; exit 1; }
           test -f "$RUNNER_TEMP/site/index.html" || { echo "The build made no index page."; exit 1; }
           [ -z "$(find "$RUNNER_TEMP/site" ! -type f ! -type d -print -quit)" ] || exit 1
-          [ -z "$(find "$RUNNER_TEMP/site" -type f ! -name '*.html' ! -name '*.js' ! -name '*.css' ! -name '*.png' ! -name '_headers' -print -quit)" ] || exit 1
+          [ -z "$(find "$RUNNER_TEMP/site" -type f ! -name '*.html' ! -name '*.js' ! -name '*.css' ! -name '*.png' ! -name 'icon.svg' ! -name '_headers' -print -quit)" ] || exit 1
           echo "Built $(find "$RUNNER_TEMP/site" -type f | wc -l) files."
 
       - name: Lock the address, check it, deploy, check again
