@@ -1,0 +1,79 @@
+# Natural Reader build: tests, portable WPF Yern Geen, CLI, GO Teet Hui Hub and unsigned Squirrel installer,
+# published as a normal private release on the private Oak Kay. Source and settings come from the private index.
+name: Natural Reader build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: natural-reader-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+    steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
+      - name: Check secrets and destination
+        shell: bash
+        env:
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$ORG_TOKEN" ] || { echo 'Secret ORG_TOKEN is not available.'; exit 1; }
+          [ "$(gh api "repos/$SRC_REPO" --jq .visibility 2>/dev/null | tr -d '\r')" = private ] || { echo 'The destination is not private, so nothing was built.'; exit 1; }
+          echo "::add-mask::${SRC_REPO#*/}"
+          echo 'The destination is private.'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Check out the private source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+          history: all
+          ref: refs/heads/main
+
+      - name: Build the Yern Geen, CLI, GO Teet Hui Hub and Squirrel installer
+        working-directory: src
+        shell: pwsh
+        env:
+          BUILD_VERSION: 1.0.${{ github.run_number }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP 'natural-reader-build.log'
+          & .\build-installer.bat /s /version $env:BUILD_VERSION *> $log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content -LiteralPath $log -Tail 80
+            throw 'The installer and lap sap build failed. The tail of the log is above.'
+          }
+          Get-Content -LiteralPath $log -Tail 24
+
+      - name: Publish the normal private release
+        working-directory: src
+        shell: pwsh
+        env:
+          BUILD_VERSION: 1.0.${{ github.run_number }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\scripts\publish-release.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Private release publication failed.' }

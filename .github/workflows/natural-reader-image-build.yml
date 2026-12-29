@@ -1,0 +1,88 @@
+# Natural Reader image build: builds the Hing Teet Hui Pow Gook, smoke-tests the Hub and its own Chromium automation worker,
+# and pushes the private image to GHCR. Source and settings come from the private index.
+name: Natural Reader image build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: natural-reader-image-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+    steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
+      - name: Check secrets and destination
+        shell: bash
+        env:
+          ORG_TOKEN: ${{ secrets.ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$ORG_TOKEN" ] || { echo 'Secret ORG_TOKEN is not available.'; exit 1; }
+          [ "$(gh api "repos/$SRC_REPO" --jq .visibility 2>/dev/null | tr -d '\r')" = private ] || { echo 'The destination is not private.'; exit 1; }
+          echo "::add-mask::${SRC_REPO#*/}"
+
+      - name: Check out the private source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+          history: all
+          ref: refs/heads/main
+
+      - name: Build the Hing Teet Hui image
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="ghcr.io/ding-ding-projects/material-natural-reader-hub:v1.0.${GITHUB_RUN_NUMBER}-${GITHUB_SHA::12}"
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          sha=$(git -C src rev-parse HEAD)
+          docker build --label "org.opencontainers.image.revision=$sha" --label "org.opencontainers.image.source=https://github.com/$SRC_REPO" -t "$tag" src > "$RUNNER_TEMP/image-build.log" 2>&1 || { echo 'The image build failed.'; tail -40 "$RUNNER_TEMP/image-build.log"; exit 1; }
+          echo "Built $tag from ${sha::12}."
+
+      - name: Smoke-test the Hub and its bundled automation browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -c 'node --version; chromium --version; ffmpeg -version | head -1; test -f /app/browser-worker/worker.mjs; test -f /app/hub/MaterialNaturalReader.Hub.dll'
+          cid=$(docker run -d -p 18787:8080 -e MNR_BROWSER_WORKER=0 -e MNR_HUB_TOKEN=smoke "$IMAGE_TAG")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          ok=
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18787/health > "$RUNNER_TEMP/health.json" 2>/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          [ -n "$ok" ] || { echo 'The Hub did not answer /health.'; docker logs "$cid" 2>&1 | tail -30; exit 1; }
+          grep -q '"ok":true' "$RUNNER_TEMP/health.json"
+          curl -fsS http://127.0.0.1:18787/ | grep -q 'Material Natural Reader Hub'
+          echo 'Hub health and own GUI smoke test passed.'
+
+      - name: Push the private image
+        shell: bash
+        env:
+          PACKAGE_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.ORG_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin > /dev/null
+          docker tag "$IMAGE_TAG" ghcr.io/ding-ding-projects/material-natural-reader-hub:latest
+          docker push "$IMAGE_TAG"
+          docker push ghcr.io/ding-ding-projects/material-natural-reader-hub:latest
+          docker logout ghcr.io > /dev/null
+          echo 'Published the private Hing Teet Hui image.'
