@@ -1,0 +1,192 @@
+name: Guide deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: preflight checks only, or deploy
+        type: choice
+        options: [deploy, preflight]
+        default: preflight
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guide-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@5fdf6b645f5d5339f4a90402ec2042860cee648f
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
+      - name: Check the settings and the secrets
+        env:
+          CF: ${{ secrets.HUIFLARE_DAY_TEET_HUI }}
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+          EMAIL: ${{ secrets.INDEX_ACCESS_EMAIL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(gh api "repos/$SRC_REPO" --jq .visibility 2>/dev/null)" = private ] || exit 1
+          [ -n "$CF" ] || { echo "Secret HUIFLARE_DAY_TEET_HUI is unavailable."; exit 1; }
+          [[ "$EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || { echo "Secret INDEX_ACCESS_EMAIL must be one address."; exit 1; }
+          path='^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\.m?js$'
+          [[ "${SET_SITE_BUILD:-}" =~ $path ]] || { echo "The private settings name no site build script."; exit 1; }
+          [[ "${SET_SITE_PROJECT:-}" =~ ^[a-z0-9-]{1,58}$ ]] || { echo "The private settings name no Pages project."; exit 1; }
+          [[ "${SET_SITE_HOST:-}" =~ ^[a-z0-9-]+\.pages\.dev$ ]] || { echo "The private settings name no Pages address."; exit 1; }
+          echo "The settings and the secrets are in place."
+
+      - name: Check out the source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@5fdf6b645f5d5339f4a90402ec2042860cee648f
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+          history: all
+          ref: refs/heads/main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build (output kept out of the log)
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -f "src/$SET_SITE_BUILD" ] || { echo "The source has no site build script."; exit 1; }
+          rm -rf "$RUNNER_TEMP/site"
+          ( cd src && node "$SET_SITE_BUILD" --gate access --out "$RUNNER_TEMP/site" ) > /dev/null 2>&1 || { echo "The site build failed. Run the build on a PC to see why."; exit 1; }
+          test -f "$RUNNER_TEMP/site/index.html" || { echo "The build made no index page."; exit 1; }
+          [ -z "$(find "$RUNNER_TEMP/site" ! -type f ! -type d -print -quit)" ] || exit 1
+          [ -z "$(find "$RUNNER_TEMP/site" -type f ! -name '*.html' ! -name '*.js' ! -name '*.css' ! -name '*.png' ! -name '_headers' -print -quit)" ] || exit 1
+          echo "Built $(find "$RUNNER_TEMP/site" -type f | wc -l) files."
+
+      - name: Lock the address, check it, deploy, check again
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.HUIFLARE_DAY_TEET_HUI }}
+          EMAIL: ${{ secrets.INDEX_ACCESS_EMAIL }}
+          MODE: ${{ inputs.mode }}
+          WRANGLER_SEND_METRICS: 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT=$SET_SITE_PROJECT; HOST=$SET_SITE_HOST; SITE=$RUNNER_TEMP/site
+          api() {
+            local method=$1 path=$2 body=${3:-}
+            printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" |
+              curl -q --config - --silent --show-error --max-time 30 -X "$method" -H 'Content-Type: application/json' ${body:+--data "$body"} "https://api.cloudflare.com/client/v4/$path"
+          }
+          why() { jq -r '[.errors[]?.code] | "Cloudflare error codes: \(.)"' <<<"$1" 2>/dev/null || echo "Cloudflare gave no readable answer."; }
+          # A signed-out visitor must be sent to the sign-in, whatever is asked for.
+          signed_out() { curl -q --silent --max-time 20 --output /dev/null --write-out '%{http_code} %{redirect_url}' "$1" || true; }
+          asks_sign_in() { [[ "$(signed_out "$1")" =~ ^30[2378]\ https://[^/]+\.cloudflareaccess\.com/ ]]; }
+          account=$(api GET 'accounts?per_page=50' | jq -er '[.result[].id | select(test("^[a-f0-9]{32}$"))] | if length == 1 then .[0] else empty end') || { echo "Expected the token to reach exactly one account."; exit 1; }
+          echo "::add-mask::$account"
+          project=$(api GET "accounts/$account/pages/projects/$PROJECT")
+          if ! jq -e '.success or (.errors | any(.code == 8000007 or .code == 8000009 or .code == 10090 or (.message | test("not found|does not exist";"i"))))' <<< "$project" >/dev/null; then
+            why "$project"; exit 1
+          fi
+          if [ "$MODE" = preflight ]; then
+            if jq -e .success <<<"$project" > /dev/null; then
+              jq -e --arg h "$HOST" '.result.subdomain == $h' <<<"$project" > /dev/null || { echo "Preflight: the project's address is not the expected one."; exit 1; }
+              asks_sign_in "https://$HOST/" && echo "Preflight passed: the project exists and its address asks for the sign-in." || { echo "Preflight: the project exists, but its address does not ask for the sign-in."; exit 1; }
+            else
+              echo "Preflight passed: the Pages project will be made, locked and checked on deploy."
+            fi
+            exit 0
+          fi
+          made_project=
+          if ! jq -e .success <<<"$project" > /dev/null; then
+            project=$(api POST "accounts/$account/pages/projects" "$(jq -nc --arg n "$PROJECT" '{name:$n,production_branch:"main"}')")
+            jq -e .success <<<"$project" > /dev/null || { echo "The Pages project could not be made."; why "$project"; exit 1; }
+            made_project=1
+            echo "Made the empty Pages project."
+          fi
+          remove_project() {
+            [ -n "$made_project" ] || { echo "An existing deployment needs immediate review. No previous releases were deleted."; return 1; }
+            for id in $(api GET "accounts/$account/pages/projects/$PROJECT/deployments" | jq -r '.result[]?.id // empty'); do
+              api DELETE "accounts/$account/pages/projects/$PROJECT/deployments/$id?force=true" > /dev/null || true
+            done
+            api DELETE "accounts/$account/pages/projects/$PROJECT" | jq -e .success > /dev/null && echo "The project was removed again, so nothing stays reachable." || echo "The project could NOT be removed. Remove it by hand in the Cloudflare dashboard now."
+          }
+          if ! jq -e --arg h "$HOST" '.result.subdomain == $h and .result.production_branch == "main" and ((.result.domains // []) | all(. == $h))' <<<"$project" > /dev/null; then
+            echo "The project's address is not the expected one."
+            [ -z "$made_project" ] || remove_project
+            exit 1
+          fi
+          apps=$(api GET "accounts/$account/access/apps?per_page=100"); jq -e .success <<<"$apps" > /dev/null || { echo "Access applications could not be read."; why "$apps"; exit 1; }
+          for domain in "$HOST" "*.$HOST"; do
+            count=$(jq --arg d "$domain" '[.result[] | select(.domain == $d and .type == "self_hosted")] | length' <<<"$apps")
+            if [ "$count" = 0 ]; then
+              made=$(api POST "accounts/$account/access/apps" "$(jq -nc --arg d "$domain" --arg e "$EMAIL" '{name:"Private site",domain:$d,type:"self_hosted",session_duration:"24h",app_launcher_visible:false,policies:[{name:"Owner",decision:"allow",include:[{email:{email:$e}}]}]}')")
+              jq -e .success <<<"$made" > /dev/null || { echo "The sign-in lock could not be made."; why "$made"; exit 1; }
+            elif [ "$count" != 1 ]; then echo "Expected one Access application for each address."; exit 1; fi
+          done
+          apps=$(api GET "accounts/$account/access/apps?per_page=100")
+          for domain in "$HOST" "*.$HOST"; do
+            app=$(jq -er --arg d "$domain" '[.result[] | select(.domain == $d and .type == "self_hosted") | .id] | if length == 1 then .[0] else empty end' <<<"$apps") || { echo "The sign-in lock is missing."; exit 1; }
+            api GET "accounts/$account/access/apps/$app/policies" | jq -e --arg e "$EMAIL" '.success and (.result | length == 1) and .result[0].decision == "allow" and .result[0].include == [{email:{email:$e}}]' > /dev/null || { echo "The sign-in lock is not one allow rule for one address."; exit 1; }
+          done
+          echo "The sign-in lock covers the address and every preview address under it, with one allow rule for one address."
+          locked=
+          for _ in $(seq 1 20); do
+            if asks_sign_in "https://$HOST/"; then locked=1; break; fi
+            sleep 6
+          done
+          [ -n "$locked" ] || { echo "Signed-out visitors are not sent to the sign-in yet, so nothing was uploaded."; exit 1; }
+          echo "Before the upload: the address asks a signed-out visitor for the sign-in."
+          CLOUDFLARE_ACCOUNT_ID=$account npx --yes wrangler@4 pages deploy "$SITE" --project-name "$PROJECT" --branch main --commit-hash "$(git -C src rev-parse HEAD)" --commit-dirty=true > /tmp/deploy.log 2>&1 || { echo "The upload failed."; exit 1; }
+          sleep 10
+          # After the upload every address is asked again, signed out. "locked" is the only good answer: the sign-in.
+          # An address that does not answer yet (no connection, or a 5xx) is asked again for up to two minutes.
+          # Anything else, such as a page, a 404 or another redirect, counts as open.
+          answer() {
+            local got code
+            for _ in $(seq 1 20); do
+              got=$(signed_out "$1"); code=${got%% *}
+              if [[ "$got" =~ ^30[2378]\ https://[^/]+\.cloudflareaccess\.com/ ]]; then echo locked; return; fi
+              if [[ "$code" == 000 || "$code" == 5* ]]; then sleep 6; continue; fi
+              echo "open (HTTP $code)"; return
+            done
+            echo "silent (HTTP $code)"
+          }
+          bad=0; checked=0
+          while IFS= read -r file; do
+            checked=$((checked + 1))
+            got=$(answer "https://$HOST/${file#./}")
+            [ "$got" = locked ] || { bad=$((bad + 1)); echo "File $checked: $got."; }
+          done < <(cd "$SITE" && find . -type f | sort)
+          got=$(answer "https://$HOST/"); [ "$got" = locked ] || { bad=$((bad + 1)); echo "The address itself: $got."; }
+          # The upload also gets addresses of its own under the project's address. Each of them must ask too.
+          previews=0
+          while IFS= read -r address; do
+            [[ "$address" =~ ^https://[a-z0-9.-]+\.pages\.dev$ ]] || continue
+            echo "::add-mask::${address#https://}"
+            previews=$((previews + 1))
+            for path in / /index.html /guide.js /style.css; do
+              got=$(answer "$address$path")
+              [ "$got" = locked ] || { bad=$((bad + 1)); echo "Preview address $previews: $got."; }
+            done
+          done < <(api GET "accounts/$account/pages/projects/$PROJECT/deployments" | jq -r '.result[]? | (.url // empty), (.aliases // [])[]' | sort -u)
+          [ "$previews" -ge 1 ] || { echo "The upload's own addresses could not be read, so they could not be checked."; remove_project; exit 1; }
+          if [ "$bad" != 0 ]; then
+            echo "After the upload: $bad check(s) did not get the sign-in."
+            remove_project
+            exit 1
+          fi
+          echo "After the upload: all $checked files and $previews preview address(es) ask a signed-out visitor for the sign-in."
+          echo "Deployed."
+
+      - name: Clean up
+        if: always()
+        run: rm -rf src /tmp/deploy.log "$RUNNER_TEMP/site"

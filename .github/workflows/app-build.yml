@@ -22,7 +22,7 @@ on:
         required: false
         default: false
       evidence:
-        description: Also run the Linux evidence job (types, tests, HuiShots, Cheap Jor matrix, recording)
+        description: Also run the Linux evidence job (types, tests, screenshots, layout checks, recording)
         type: boolean
         required: false
         default: false

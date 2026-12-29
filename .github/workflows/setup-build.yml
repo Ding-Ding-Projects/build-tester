@@ -1,0 +1,65 @@
+name: Setup build
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: Resolve private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@5fdf6b645f5d5339f4a90402ec2042860cee648f
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+      - name: Verify destination
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$SRC_REPO" --jq '.visibility' 2>/dev/null | tr -d '\r')" = private ]] || exit 1
+      - name: Read source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@5fdf6b645f5d5339f4a90402ec2042860cee648f
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          ref: refs/heads/main
+          history: all
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build installer and portable package
+        working-directory: src
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\build-installer.bat /s *> "$env:RUNNER_TEMP\build.log"
+          if ($LASTEXITCODE) { throw 'Packaging failed.' }
+      - name: Publish verified files to the private destination
+        working-directory: src
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.ORG_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          & pwsh -NoProfile -File scripts/publish-release.ps1 *> "$env:RUNNER_TEMP\publish.log"
+          if ($LASTEXITCODE) { throw 'Private release publication failed.' }
+          Write-Host 'Verified the release, source revision and asset digests.'
+      - name: Remove working files
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -LiteralPath "$env:GITHUB_WORKSPACE\src" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath "$env:RUNNER_TEMP\build.log","$env:RUNNER_TEMP\publish.log" -Force -ErrorAction SilentlyContinue

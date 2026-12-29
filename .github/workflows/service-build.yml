@@ -1,0 +1,59 @@
+name: Service build
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Resolve private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@5fdf6b645f5d5339f4a90402ec2042860cee648f
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+      - name: Verify destination
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$SRC_REPO" --jq '.visibility' 2>/dev/null | tr -d '\r')" = private ]] || exit 1
+      - name: Read source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@5fdf6b645f5d5339f4a90402ec2042860cee648f
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          ref: refs/heads/main
+          history: all
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+      - name: Build the image
+        working-directory: src
+        run: |
+          set -euo pipefail
+          docker build --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "org.opencontainers.image.source=https://github.com/$SRC_REPO" -t local-build:current . > "$RUNNER_TEMP/build.log" 2>&1
+      - name: Publish to the private registry
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.ORG_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/publish-image.sh > "$RUNNER_TEMP/publish.log" 2>&1 || {
+            echo "Private publication failed at stage $(grep -E '^stage: [0-9]+$' "$RUNNER_TEMP/publish.log" | tail -1 | cut -d' ' -f2 || true)."
+            exit 1
+          }
+          echo 'Verified private visibility, source and digest.'
+      - name: Remove working files
+        if: always()
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          rm -rf src "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/publish.log"
