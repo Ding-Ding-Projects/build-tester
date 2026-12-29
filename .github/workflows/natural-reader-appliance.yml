@@ -1,0 +1,203 @@
+# Material Natural Reader appliance (Super Hing Teet Hui): builds disk images that boot straight
+# into the Hub, with Tailscale and the Tailscale sign-in page, for x86-64, arm64 and Raspberry Pi.
+# Smokes the Hub and the sign-in page, checks the Raspberry Pi boot files, and boots the UEFI
+# images in QEMU until both ports answer. Images and the Hub image tarballs are published on a
+# normal release of the private material-natural-reader Oak Kay.
+name: Natural Reader appliance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: natural-reader-appliance
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    name: build and boot (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            docker: amd64
+            runner: ubuntu-24.04
+            firmware: ovmf
+            qemu: qemu-system-x86
+          - arch: arm64
+            docker: arm64
+            runner: ubuntu-24.04-arm
+            firmware: qemu-efi-aarch64
+            qemu: qemu-system-arm
+          - arch: rpi
+            docker: arm64
+            runner: ubuntu-24.04-arm
+            firmware: qemu-efi-aarch64
+            qemu: qemu-system-arm
+    steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
+      - name: Check out the private source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+          history: all
+          ref: refs/heads/main
+
+      - name: Install the image tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends systemd-ukify systemd-boot-efi python3-pefile \
+            debian-archive-keyring bubblewrap dosfstools mtools e2fsprogs qemu-utils xz-utils jq \
+            ${{ matrix.qemu }} ${{ matrix.firmware }}
+          (cd "$RUNNER_TEMP" && apt-get download systemd-boot && dpkg-deb -x systemd-boot_*.deb sdboot)
+          sudo install -m 0755 "$RUNNER_TEMP/sdboot/usr/bin/bootctl" /usr/bin/bootctl
+          bootctl --version
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          sudo git clone --quiet --depth 1 --branch v25.3 https://github.com/systemd/mkosi /opt/mkosi
+          /opt/mkosi/bin/mkosi --version
+
+      - name: Work out the version
+        id: v
+        working-directory: src
+        run: |
+          version=$(node -p "require('./deployer/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=${version}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "tag=appliance-v${version}-build.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Gather the container images
+        working-directory: src
+        run: |
+          docker buildx create --name appl --driver docker-container --use
+          bash appliance/fetch-images.sh ${{ matrix.docker }} "$RUNNER_TEMP/images"
+
+      - name: Build the disk image
+        working-directory: src
+        run: sudo env MKOSI=/opt/mkosi/bin/mkosi bash appliance/build.sh ${{ matrix.arch }} "$RUNNER_TEMP/images" "${{ steps.v.outputs.image }}" "$RUNNER_TEMP/dist"
+
+      - name: Check the Raspberry Pi boot files
+        if: matrix.arch == 'rpi'
+        working-directory: src
+        run: bash appliance/check-rpi.sh "$(ls "$RUNNER_TEMP"/dist/*.img)"
+
+      - name: Check the system slots for updates
+        if: matrix.arch != 'rpi'
+        working-directory: src
+        run: bash appliance/check-slots.sh "$(ls "$RUNNER_TEMP"/dist/*.img)" ${{ steps.v.outputs.image }} ${{ matrix.arch }} "$RUNNER_TEMP/dist"
+
+      - name: Boot it and open both pages
+        if: matrix.arch != 'rpi'
+        working-directory: src
+        env:
+          SERIAL_LOG: ${{ runner.temp }}/serial-${{ matrix.arch }}.log
+        run: |
+          img=$(ls "$RUNNER_TEMP"/dist/*.qcow2)
+          bash appliance/boot-test.sh ${{ matrix.arch }} "$img" ${{ matrix.arch == 'arm64' && 55 || 25 }}
+
+      - name: Keep the boot log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        with:
+          name: serial-${{ matrix.arch }}
+          path: ${{ runner.temp }}/serial-${{ matrix.arch }}.log
+          if-no-files-found: ignore
+
+      - name: Keep the images for the release
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/dist" || true
+          rm -f "$RUNNER_TEMP"/dist/*.img
+          sed -i '/\.img$/d' "$RUNNER_TEMP"/dist/*.sha256 2>/dev/null || true
+          ls -l "$RUNNER_TEMP/dist" || true
+
+      - name: Include the Hub image tarball for this architecture
+        if: always() && matrix.arch != 'rpi'
+        run: cp "$RUNNER_TEMP/images/app.tar.gz" "$RUNNER_TEMP/dist/material-natural-reader-hub-docker-${{ matrix.docker }}.tar.gz"
+
+      - name: Upload the image set
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        with:
+          name: appliance-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    name: publish the appliance release
+    needs: build
+    if: ${{ github.repository == 'Ding-Ding-Projects/build-tester' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Private settings
+        id: where
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-settings@main
+        with:
+          token: ${{ secrets.ORG_TOKEN }}
+          index: ${{ secrets.INDEX_SOURCE }}
+
+      - name: Check out the private source
+        uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
+        with:
+          repository: ${{ steps.where.outputs.source }}
+          token: ${{ secrets.ORG_TOKEN }}
+          path: src
+          history: all
+          ref: refs/heads/main
+
+      - name: Download image sets
+        uses: actions/download-artifact@v5
+        with:
+          pattern: appliance-*
+          path: out
+          merge-multiple: true
+
+      - name: Publish the appliance release
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ secrets.ORG_TOKEN }}
+          SRC_REPO: ${{ steps.where.outputs.source }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./deployer/package.json').version")
+          tag="appliance-v${version}-build.${GITHUB_RUN_NUMBER}"
+          sha=$(git rev-parse HEAD)
+          cd ../out
+          rm -f serial-*.log
+          for f in *.sha256; do [ -e "$f" ] && sed -i '/\.img$/d' "$f"; done
+          sort -k2 *.sha256 > SHA256SUMS && rm *.sha256
+          sha256sum -c SHA256SUMS
+          gh release create "$tag" --repo "$SRC_REPO" --target "$sha" \
+            --title "Material Natural Reader appliance ${version} (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Disk images that boot straight into the Material Natural Reader Hing Teet Hui on port 8787, with the Tailscale sign-in page on port 8788 (LAN only). x86_64 and arm64 (UEFI) in qcow2, vmdk, vhdx and vdi for virtual machines, and img.xz for writing to a USB drive or disk. The .root.raw.xz and .efi files are the whole-system update that installed appliances download on their own. The rpi-arm64 img.xz boots a Raspberry Pi 4, Pi 400 or Compute Module 4 from an SD card or USB drive. The material-natural-reader-hub-docker-*.tar.gz files are the bundled Hub images. Check downloads against SHA256SUMS." \
+            $(ls -1 | grep -v '^serial-')
+          gh release view "$tag" --repo "$SRC_REPO" --json assets --jq '[.assets[].name]'
+          if ! gh release view appliance-latest --repo "$SRC_REPO" >/dev/null 2>&1; then
+            gh release create appliance-latest --latest=false --repo "$SRC_REPO" --target "$sha" \
+              --title "Material Natural Reader appliance updates" \
+              --notes "Update files that installed Material Natural Reader appliances download on their own."
+          fi
+          update_files=$(ls material-natural-reader-appliance_*.root.raw.xz material-natural-reader-appliance_*.efi 2>/dev/null | tr '\n' ' ')
+          sha256sum $update_files > SHA256SUMS
+          gh release upload appliance-latest $update_files SHA256SUMS --clobber --repo "$SRC_REPO"
+          for old in $(gh release view appliance-latest --repo "$SRC_REPO" --json assets --jq '.assets[].name'); do
+            case " $update_files SHA256SUMS " in *" $old "*) ;; *) gh release delete-asset appliance-latest "$old" --yes --repo "$SRC_REPO" ;; esac
+          done
+          echo "Published $tag and updated appliance-latest."

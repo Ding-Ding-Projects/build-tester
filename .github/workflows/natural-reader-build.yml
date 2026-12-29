@@ -44,6 +44,10 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Check out the private source
         uses: Ding-Ding-Projects/build-tester/.github/actions/private-checkout@main
         with:
