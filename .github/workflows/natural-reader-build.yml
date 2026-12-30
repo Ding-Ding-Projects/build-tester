@@ -1,5 +1,5 @@
-# Natural Reader build: tests, portable WPF Yern Geen, CLI, GO Teet Hui Hub and unsigned Squirrel installer,
-# published as a normal private release on the private Oak Kay. Source and settings come from the private index.
+# Natural Reader build: tests, portable WPF application, CLI, standalone Hub and unsigned Squirrel installer,
+# published as a normal private release on the private repository. Source and settings come from the private index.
 name: Natural Reader build
 
 on:
@@ -57,7 +57,7 @@ jobs:
           history: all
           ref: refs/heads/main
 
-      - name: Build the Yern Geen, CLI, GO Teet Hui Hub and Squirrel installer
+      - name: Build the application, CLI, standalone Hub and Squirrel installer
         working-directory: src
         shell: pwsh
         env:
@@ -68,7 +68,7 @@ jobs:
           & .\build-installer.bat /s /version $env:BUILD_VERSION *> $log
           if ($LASTEXITCODE -ne 0) {
             Get-Content -LiteralPath $log -Tail 80
-            throw 'The installer and lap sap build failed. The tail of the log is above.'
+            throw 'The installer and package build failed.'
           }
           Get-Content -LiteralPath $log -Tail 24
 

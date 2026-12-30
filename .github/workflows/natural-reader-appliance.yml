@@ -1,8 +1,8 @@
-# Material Natural Reader appliance (Super Hing Teet Hui): builds disk images that boot straight
+# Material Natural Reader appliance (self-contained appliance): builds disk images that boot straight
 # into the Hub, with Tailscale and the Tailscale sign-in page, for x86-64, arm64 and Raspberry Pi.
 # Smokes the Hub and the sign-in page, checks the Raspberry Pi boot files, and boots the UEFI
 # images in QEMU until both ports answer. Images and the Hub image tarballs are published on a
-# normal release of the private material-natural-reader Oak Kay.
+# normal release of the private material-natural-reader repository.
 name: Natural Reader appliance
 
 on:
@@ -186,7 +186,7 @@ jobs:
           sha256sum -c SHA256SUMS
           gh release create "$tag" --repo "$SRC_REPO" --target "$sha" \
             --title "Material Natural Reader appliance ${version} (build ${GITHUB_RUN_NUMBER})" \
-            --notes "Disk images that boot straight into the Material Natural Reader Hing Teet Hui on port 8787, with the Tailscale sign-in page on port 8788 (LAN only). x86_64 and arm64 (UEFI) in qcow2, vmdk, vhdx and vdi for virtual machines, and img.xz for writing to a USB drive or disk. The .root.raw.xz and .efi files are the whole-system update that installed appliances download on their own. The rpi-arm64 img.xz boots a Raspberry Pi 4, Pi 400 or Compute Module 4 from an SD card or USB drive. The material-natural-reader-hub-docker-*.tar.gz files are the bundled Hub images. Check downloads against SHA256SUMS." \
+            --notes "Disk images that boot straight into the Material Natural Reader Hub on port 8787, with the Tailscale sign-in page on port 8788 (LAN only). x86_64 and arm64 (UEFI) in qcow2, vmdk, vhdx and vdi for virtual machines, and img.xz for writing to a USB drive or disk. The .root.raw.xz and .efi files are the whole-system update that installed appliances download on their own. The rpi-arm64 img.xz boots a Raspberry Pi 4, Pi 400 or Compute Module 4 from an SD card or USB drive. The material-natural-reader-hub-docker-*.tar.gz files are the bundled Hub images. Check downloads against SHA256SUMS." \
             $(ls -1 | grep -v '^serial-')
           gh release view "$tag" --repo "$SRC_REPO" --json assets --jq '[.assets[].name]'
           if ! gh release view appliance-latest --repo "$SRC_REPO" >/dev/null 2>&1; then
